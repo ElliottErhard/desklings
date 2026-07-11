@@ -28,7 +28,7 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean };
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean };
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
@@ -441,8 +441,9 @@ export class DeskGame {
     this.screenTex.needsUpdate = true;
   }
 
-  // Create a dynamic body for a prop and wire it to its visual group.
-  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean): void {
+  // Create a dynamic body for a prop and wire it to its visual group. baseY lets
+  // a prop start (and reset) above the desk — used for stacked props like books.
+  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): void {
     const phys = group.userData.phys as PhysSpec;
     const x = group.position.x;
     const z = group.position.z;
@@ -455,7 +456,7 @@ export class DeskGame {
     for (const c of cols) {
       body.addShape(makeShape(c), new CANNON.Vec3(c.x ?? 0, c.y ?? 0, c.z ?? 0));
     }
-    body.position.set(x, DESK_TOP, z);
+    body.position.set(x, baseY, z);
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
     body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
       const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
@@ -465,7 +466,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
+    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
   }
@@ -493,10 +494,10 @@ export class DeskGame {
       }
     }
 
-    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0) => {
-      g.position.set(x, DESK_TOP, z);
+    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y = DESK_TOP) => {
+      g.position.set(x, y, z);
       g.rotation.y = ry;
-      this.register(g, 'clutter', cat, canHide);
+      this.register(g, 'clutter', cat, canHide, y);
     };
     // Staggered depth pockets (not one tidy back row) — better hiding spots.
     // canHide per category: tech=monitor,speaker · dark=frame,headphones,canister
@@ -511,7 +512,11 @@ export class DeskGame {
     place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
     place(this.buildBottle(), 4.5, 0.7, 'warm', true);
     place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
-    place(this.buildBooks(), -5.0, -1.1, 'paper', true, 0.15);
+    // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
+    // rummaging here costs you more moves/mess. The bottom one is the hide spot.
+    [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
+      place(this.buildBook(c), -5.0, -1.1, 'paper', i === 0, (i - 1) * 0.05, DESK_TOP + i * 0.34);
+    });
     place(this.buildCanister(), -6.9, -2.2, 'dark', true);
     place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
     place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
@@ -639,23 +644,17 @@ export class DeskGame {
     return g;
   }
 
-  private buildBooks(): THREE.Group {
+  private buildBook(color: number): THREE.Group {
     const g = new THREE.Group();
-    [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
-      const y = 0.17 + i * 0.34;
-      const ry = (i - 1) * 0.1;
-      const b = this.rbox(2.6, 0.34, 1.8, this.matte(c), 0.03);
-      b.position.y = y;
-      b.rotation.y = ry;
-      g.add(b);
-      // Page edges peeking out of the fore-edge.
-      const pages = this.rbox(2.5, 0.26, 1.72, this.matte(0xe6ddc4), 0.02);
-      pages.position.set(Math.cos(ry) * 0.14, y, -Math.sin(ry) * 0.14);
-      pages.rotation.y = ry;
-      pages.castShadow = false;
-      g.add(pages);
-    });
-    g.userData.phys = { hx: 1.35, hy: 0.52, hz: 0.95, mass: 5 };
+    const b = this.rbox(2.6, 0.34, 1.8, this.matte(color), 0.03);
+    b.position.y = 0.17;
+    g.add(b);
+    // Page edges peeking out of the fore-edge.
+    const pages = this.rbox(2.5, 0.26, 1.72, this.matte(0xe6ddc4), 0.02);
+    pages.position.set(0.12, 0.17, 0);
+    pages.castShadow = false;
+    g.add(pages);
+    g.userData.phys = { hx: 1.3, hy: 0.17, hz: 0.9, mass: 2.2 };
     return g;
   }
 
@@ -1001,7 +1000,7 @@ export class DeskGame {
       p.body.wakeUp();
       p.body.velocity.setZero();
       p.body.angularVelocity.setZero();
-      p.body.position.set(p.homeX, DESK_TOP, p.homeZ);
+      p.body.position.set(p.homeX, p.homeY, p.homeZ);
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
@@ -1277,10 +1276,14 @@ export class DeskGame {
       this.foundT = Math.min(1, this.foundT + dt * 1.4);
     }
 
-    const mul = this.grabbed ? 0.35 : 1;
-    const k = Math.min(1, dt * 4);
-    this.curX += (this.aimX * mul - this.curX) * k;
-    this.curY += (this.aimY * mul - this.curY) * k;
+    // While holding a prop, freeze the camera exactly where it was — don't ease
+    // it back toward centre (that read as the view sliding to the middle when
+    // you grabbed). It resumes following the cursor on release.
+    if (!this.grabbed) {
+      const k = Math.min(1, dt * 4);
+      this.curX += (this.aimX - this.curX) * k;
+      this.curY += (this.aimY - this.curY) * k;
+    }
     this.camera.position.set(this.camBasePos.x + this.curX * 1.8, this.camBasePos.y - this.curY * 0.7, this.camBasePos.z);
     this.lookMix.set(this.camBaseLook.x + this.curX * 3.4, this.camBaseLook.y + this.curY * 2.0, this.camBaseLook.z);
     if (this.state === 'found') {
