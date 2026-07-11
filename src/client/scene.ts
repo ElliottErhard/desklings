@@ -19,7 +19,14 @@ const easeOutCubic: Ease = (t) => 1 - Math.pow(1 - t, 3);
 
 type Vec3Like = { x: number; y: number; z: number };
 type Tween = { target: Vec3Like; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number; t: number; dur: number; ease: Ease; onDone?: (() => void) | undefined };
-type PhysSpec = { hx: number; hy: number; hz: number; mass: number };
+// Colliders are described in the same local frame as the visual builders
+// (y = 0 at the desk-contact point), so a prop's physics shape can be authored
+// to match what you see — round things get cylinders/spheres, not boxes.
+type BoxCol = { t: 'box'; hx: number; hy: number; hz: number; x?: number; y?: number; z?: number };
+type CylCol = { t: 'cyl'; rt: number; rb: number; h: number; seg?: number; x?: number; y?: number; z?: number };
+type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
+type Collider = BoxCol | CylCol | SphCol;
+type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
 type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeZ: number; canHide: boolean; category: Category };
 
@@ -100,28 +107,35 @@ export class DeskGame {
     this.camera.lookAt(this.camBaseLook);
 
     this.world.allowSleep = true;
-    this.world.defaultContactMaterial.friction = 0.55;
-    this.world.defaultContactMaterial.restitution = 0.02;
-    // Stiffer contacts = less visible interpenetration when shoving props.
-    this.world.defaultContactMaterial.contactEquationStiffness = 5e7;
-    this.world.defaultContactMaterial.contactEquationRelaxation = 4;
-    const solver = new CANNON.GSSolver();
-    solver.iterations = 24;
-    this.world.solver = solver;
+    const cm = this.world.defaultContactMaterial;
+    cm.friction = 0.42;
+    cm.restitution = 0.16; // a little life in the knocks, not a dead thud
+    // Firm contacts so piles rest solid instead of sinking + buzzing.
+    cm.contactEquationStiffness = 1e8;
+    cm.contactEquationRelaxation = 3;
+    cm.frictionEquationStiffness = 1e8;
+    cm.frictionEquationRelaxation = 3;
+    const gs = new CANNON.GSSolver();
+    gs.iterations = 20;
+    gs.tolerance = 0.001;
+    // SplitSolver keeps stacked/piled contacts stable (no jitter creep).
+    this.world.solver = new CANNON.SplitSolver(gs);
     const desk = new CANNON.Body({ type: CANNON.Body.STATIC });
     desk.addShape(new CANNON.Box(new CANNON.Vec3(8, 0.25, 3.6)));
     this.world.addBody(desk);
-    // Invisible barriers around the desk so nothing can be knocked off.
-    const wall = (hx: number, hz: number, x: number, z: number): void => {
+    // Edge lips: low enough that a firm shove can still skitter a prop off the
+    // desk (costing a life), high enough that ordinary rummaging keeps things
+    // on it. The back edge stays tall so nothing vanishes behind the desk.
+    const wall = (hx: number, hy: number, hz: number, x: number, z: number): void => {
       const b = new CANNON.Body({ type: CANNON.Body.STATIC });
-      b.addShape(new CANNON.Box(new CANNON.Vec3(hx, 2.5, hz)));
-      b.position.set(x, 2.5, z);
+      b.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
+      b.position.set(x, DESK_TOP + hy, z);
       this.world.addBody(b);
     };
-    wall(0.2, 3.8, -7.9, 0);
-    wall(0.2, 3.8, 7.9, 0);
-    wall(8, 0.2, 0, -3.7);
-    wall(8, 0.2, 0, 3.7);
+    wall(0.2, 0.5, 3.8, -7.9, 0); // left lip
+    wall(0.2, 0.5, 3.8, 7.9, 0); // right lip
+    wall(8, 0.5, 0.2, 0, 3.7); // front lip (toward camera)
+    wall(8, 1.4, 0.2, 0, -3.7); // back wall (tall)
 
     this.addLights();
     this.buildRoom();
@@ -423,8 +437,15 @@ export class DeskGame {
     const phys = group.userData.phys as PhysSpec;
     const x = group.position.x;
     const z = group.position.z;
-    const body = new CANNON.Body({ mass: phys.mass, type: CANNON.Body.DYNAMIC, linearDamping: 0.35, angularDamping: 0.85 });
-    body.addShape(new CANNON.Box(new CANNON.Vec3(phys.hx, phys.hy, phys.hz)), new CANNON.Vec3(0, phys.hy, 0));
+    // Low damping so struck props actually tumble, roll, and skitter instead of
+    // stopping dead — that's most of the "chaotic" feel.
+    const body = new CANNON.Body({ mass: phys.mass, type: CANNON.Body.DYNAMIC, linearDamping: 0.15, angularDamping: 0.25 });
+    // Match colliders to the visual shape (cylinders/spheres for round props);
+    // fall back to a single box sized from hx/hy/hz for the boxy ones.
+    const cols: Collider[] = phys.cols ?? [{ t: 'box', hx: phys.hx, hy: phys.hy, hz: phys.hz, y: phys.hy }];
+    for (const c of cols) {
+      body.addShape(makeShape(c), new CANNON.Vec3(c.x ?? 0, c.y ?? 0, c.z ?? 0));
+    }
     body.position.set(x, DESK_TOP, z);
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
     body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
@@ -578,7 +599,10 @@ export class DeskGame {
       pen.rotation.x = (i % 2 ? 1 : -1) * 0.1;
       g.add(pen);
     });
-    g.userData.phys = { hx: 0.36, hy: 0.42, hz: 0.36, mass: 1.2 };
+    g.userData.phys = {
+      hx: 0.36, hy: 0.42, hz: 0.36, mass: 1.2,
+      cols: [{ t: 'cyl', rt: 0.34, rb: 0.3, h: 0.82, y: 0.41, seg: 14 }],
+    };
     return g;
   }
 
@@ -594,7 +618,13 @@ export class DeskGame {
     const coffee = this.cyl(0.34, 0.34, 0.05, this.matte(PAL.coffee));
     coffee.position.y = 0.8;
     g.add(coffee);
-    g.userData.phys = { hx: 0.42, hy: 0.42, hz: 0.42, mass: 1.4 };
+    g.userData.phys = {
+      hx: 0.42, hy: 0.42, hz: 0.42, mass: 1.4,
+      cols: [
+        { t: 'cyl', rt: 0.4, rb: 0.36, h: 0.82, y: 0.41, seg: 14 },
+        { t: 'box', hx: 0.1, hy: 0.2, hz: 0.06, x: 0.42, y: 0.42 },
+      ],
+    };
     return g;
   }
 
@@ -655,7 +685,13 @@ export class DeskGame {
     bud.scale.y = 1.6;
     bud.position.y = 1.12;
     g.add(bud);
-    g.userData.phys = { hx: 0.44, hy: 0.68, hz: 0.44, mass: 2 };
+    g.userData.phys = {
+      hx: 0.44, hy: 0.68, hz: 0.44, mass: 2,
+      cols: [
+        { t: 'cyl', rt: 0.44, rb: 0.32, h: 0.66, y: 0.33, seg: 14 },
+        { t: 'sph', r: 0.42, y: 1.05 },
+      ],
+    };
     return g;
   }
 
@@ -743,7 +779,13 @@ export class DeskGame {
     const cap = this.cyl(0.22, 0.22, 0.32, this.plastic(0x2a5566), 16);
     cap.position.y = 1.62;
     g.add(cap);
-    g.userData.phys = { hx: 0.3, hy: 0.9, hz: 0.3, mass: 1 };
+    g.userData.phys = {
+      hx: 0.3, hy: 0.9, hz: 0.3, mass: 1,
+      cols: [
+        { t: 'cyl', rt: 0.28, rb: 0.3, h: 1.5, y: 0.75, seg: 14 },
+        { t: 'cyl', rt: 0.22, rb: 0.22, h: 0.32, y: 1.62, seg: 12 },
+      ],
+    };
     return g;
   }
 
@@ -771,7 +813,13 @@ export class DeskGame {
     const lid = this.cyl(0.42, 0.42, 0.2, this.metal(0x686d74), 22);
     lid.position.y = 1.35;
     g.add(lid);
-    g.userData.phys = { hx: 0.42, hy: 0.75, hz: 0.42, mass: 1.5 };
+    g.userData.phys = {
+      hx: 0.42, hy: 0.75, hz: 0.42, mass: 1.5,
+      cols: [
+        { t: 'cyl', rt: 0.4, rb: 0.4, h: 1.3, y: 0.65, seg: 14 },
+        { t: 'cyl', rt: 0.42, rb: 0.42, h: 0.2, y: 1.35, seg: 14 },
+      ],
+    };
     return g;
   }
 
@@ -791,7 +839,13 @@ export class DeskGame {
     arm.scale.y = 1.5;
     arm.position.set(0.24, 0.85, 0);
     g.add(arm);
-    g.userData.phys = { hx: 0.36, hy: 0.6, hz: 0.36, mass: 1.2 };
+    g.userData.phys = {
+      hx: 0.36, hy: 0.6, hz: 0.36, mass: 1.2,
+      cols: [
+        { t: 'cyl', rt: 0.34, rb: 0.26, h: 0.52, y: 0.26, seg: 12 },
+        { t: 'sph', r: 0.3, y: 0.9 },
+      ],
+    };
     return g;
   }
 
@@ -1138,12 +1192,12 @@ export class DeskGame {
   // ---- loop --------------------------------------------------------------
 
   update(dt: number): void {
-    // Chase the drag target at a bounded speed (frame-rate independent). The
-    // held body is KINEMATIC, so we teleport it straight to the target and keep
-    // its velocity ZERO — otherwise world.step would integrate the velocity on
-    // top of the teleport and overshoot every frame, which reads as the object
-    // shaking in your hand. Neighbours are still shoved by contact resolution;
-    // the bounded step keeps that push gentle (no tunnelling on fast flicks).
+    // Hybrid grab: prime the held (KINEMATIC) body's velocity so the physics
+    // solve transfers real momentum to whatever it strikes — piles scatter with
+    // force. Then, after the step, snap it back onto its exact bounded target so
+    // the object in your hand renders dead-steady (no shake). Speed is bounded
+    // so fast flicks don't tunnel through neighbours.
+    let held: { b: CANNON.Body; tx: number; tz: number } | null = null;
     if (this.grabbed && dt > 0) {
       const b = this.grabbed.body;
       const dx = this.dragTX - b.position.x;
@@ -1151,12 +1205,20 @@ export class DeskGame {
       const dist = Math.hypot(dx, dz);
       const maxD = 15 * dt;
       const s = dist > maxD ? maxD / dist : 1;
-      b.position.set(b.position.x + dx * s, DESK_TOP, b.position.z + dz * s);
-      b.velocity.setZero();
+      const tx = b.position.x + dx * s;
+      const tz = b.position.z + dz * s;
+      b.velocity.set((tx - b.position.x) / dt, 0, (tz - b.position.z) / dt);
       b.angularVelocity.setZero();
+      held = { b, tx, tz };
     }
 
     this.world.step(1 / 60, dt, 3);
+
+    if (held) {
+      held.b.position.set(held.tx, DESK_TOP, held.tz);
+      held.b.velocity.setZero();
+      held.b.angularVelocity.setZero();
+    }
 
     // Sync meshes, and catch any prop knocked off the desk.
     for (const p of this.props) {
@@ -1239,6 +1301,14 @@ export class DeskGame {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+
+// Build a cannon shape from a Collider spec. cannon-es Cylinders are built
+// along the local Y axis, which matches how the visual props stand up.
+function makeShape(c: Collider): CANNON.Shape {
+  if (c.t === 'cyl') return new CANNON.Cylinder(c.rt, c.rb, c.h, c.seg ?? 12);
+  if (c.t === 'sph') return new CANNON.Sphere(c.r);
+  return new CANNON.Box(new CANNON.Vec3(c.hx, c.hy, c.hz));
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;

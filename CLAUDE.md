@@ -38,9 +38,22 @@ strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
   localStorage (`desklings-best`, no JSON casts) — daily hunts only.
 - **Onboarding**: `#coach` marks on first hunt, fade on first move,
   `desklings-coached` flag.
-- **Drag feel**: pointermove only sets `dragTX/dragTZ`; `update()` chases the
-  target at ≤15 u/s (frame-rate independent, prevents tunnelling on flicks).
-  Contact stiffness 5e7 / relaxation 4.
+- **Drag feel / "real + chaotic" physics** (2nd pass): (a) **real colliders** —
+  round props (mug/bottle/canister/pen-cup/plant+cactus pots) use `Cylinder`/
+  `Sphere`/compound shapes via `makeShape()` + `PhysSpec.cols` (authored in the
+  same local frame as the visual builders; cannon-es Cylinders are **Y-axis**,
+  no rotation needed — verified props rest upright, max tilt ~5°). Boxy props
+  fall back to the single-box path. (b) **livelier contacts** — restitution 0.16,
+  friction 0.42, body `linearDamping 0.15 / angularDamping 0.25` so struck props
+  tumble/roll/skitter; `SplitSolver(GSSolver 20)` + stiffness 1e8 so piles rest
+  solid (verified: settles to zero motion, no buzz). (c) **hybrid grab** —
+  `update()` primes the held KINEMATIC body's velocity BEFORE `world.step` (so
+  the solve transfers real momentum → neighbours scatter) then snaps its
+  position back onto the bounded target AFTER the step (so the held object
+  renders dead-steady; verified held-error 0 mid-shove, ~6 props scatter).
+  Bounded ≤15 u/s prevents tunnelling. (d) **edge lips** — desk walls lowered to
+  0.5-tall lips (front/sides) + 1.4 back wall, so a hard shove can knock a prop
+  off (costs a life) but rummaging keeps things on.
 - **Portrait phones**: `resize()` widens FOV + pulls `camBasePos` back by
   aspect deficit.
 - **Debug**: `game.html?debug` exposes `window.desklings = { game, ui }` for
