@@ -1,32 +1,80 @@
-import { Boot } from './scenes/Boot';
-import { GameOver } from './scenes/GameOver';
-import { Game as MainGame } from './scenes/Game';
-import { MainMenu } from './scenes/MainMenu';
-import * as Phaser from 'phaser';
-import { AUTO, Game } from 'phaser';
-import { Preloader } from './scenes/Preloader';
+import { DeskGame } from './scene';
+import { createUI, JournalView } from './ui';
+import { fetchState, submitSolve } from './net';
+import { clueFor, pickRandomSpecies, speciesById, Species } from './critters';
 
-//  Find out more information about the Game Config at:
-//  https://docs.phaser.io/api-documentation/typedef/types-core#gameconfig
-const config: Phaser.Types.Core.GameConfig = {
-  type: AUTO,
-  parent: 'game-container',
-  backgroundColor: '#028af8',
-  scale: {
-    // Keep a fixed game resolution but automatically scale it to fit within the available
-    // web-view / device while maintaining aspect ratio.
-    mode: Phaser.Scale.RESIZE,
-    autoCenter: Phaser.Scale.CENTER_BOTH,
-    width: 1024,
-    height: 768,
-  },
-  scene: [Boot, Preloader, MainMenu, MainGame, GameOver],
-};
+async function main(): Promise<void> {
+  const container = document.getElementById('game-container');
+  if (!container) throw new Error('Missing #game-container');
 
-const StartGame = (parent: string) => {
-  return new Game({ ...config, parent });
-};
+  const ui = createUI();
+  const game = new DeskGame(container);
+  const state = await fetchState();
+  let collection = state.collection;
+  let practice = false;
 
-document.addEventListener('DOMContentLoaded', () => {
-  StartGame('game-container');
-});
+  game.onTick = (ms) => ui.setTimer(ms);
+  game.onMoves = (n) => ui.setMoves(n);
+  game.onLives = (n) => ui.setLives(n);
+  game.onStatus = (m) => ui.setStatus(m);
+  game.onCaught = (sp, moves, ms) => {
+    void handleCaught(sp, moves, ms);
+  };
+
+  const beginDaily = () => {
+    practice = false;
+    ui.startHud(state.clue);
+    game.start(speciesById(state.speciesId));
+  };
+  const beginPractice = () => {
+    practice = true;
+    const sp = pickRandomSpecies();
+    ui.startHud(clueFor(sp));
+    game.start(sp);
+  };
+
+  async function handleCaught(sp: Species, moves: number, ms: number): Promise<void> {
+    if (practice) {
+      show({ species: sp, moves, ms, practice: true, collection, streak: 0, beatPct: 0, avgMoves: 0, playedCount: 0 });
+      return;
+    }
+    const result = await submitSolve({ moves, timeMs: ms, speciesId: sp.id });
+    collection = result.collection;
+    show({
+      species: sp,
+      moves,
+      ms,
+      practice: false,
+      collection,
+      streak: result.streak,
+      beatPct: result.beatPct,
+      avgMoves: result.avgMoves,
+      playedCount: result.playedCount,
+    });
+  }
+
+  function show(view: JournalView): void {
+    ui.showJournal(view, beginPractice);
+  }
+
+  ui.showIntro(state, beginDaily, beginPractice);
+
+  window.addEventListener('resize', () => game.resize());
+  game.resize();
+
+  let last = performance.now();
+  const loop = (now: number) => {
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    game.update(dt);
+    game.render();
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => void main());
+} else {
+  void main();
+}

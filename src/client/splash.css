@@ -2,9 +2,8 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
-    Arial, sans-serif;
-  color: #000000;
+  font-family: "Trebuchet MS", Verdana, Geneva, sans-serif;
+  color: #f3ecd8;
 }
 
 .app {
@@ -16,13 +15,13 @@
   height: 100vh;
   margin: 0;
   gap: 16px;
+  background: radial-gradient(circle at 50% 32%, #3a2f45 0%, #211b2b 70%);
 }
 
-.snoo {
-  object-fit: contain;
-  width: 50%;
-  max-width: 250px;
-  margin: 0 auto;
+.badge {
+  font-size: 64px;
+  line-height: 1;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
 }
 
 .content {
@@ -30,10 +29,12 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  padding: 0 24px;
 }
 
 .title {
-  font-size: 1.5em;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 2em;
   font-weight: bold;
   text-align: center;
 }
@@ -41,46 +42,27 @@
 .description {
   font-size: 1em;
   text-align: center;
-  color: #5c6c74;
-}
-
-.code {
-  background-color: #e5ebee;
-  padding: 2px 4px;
-  border-radius: 4px;
+  color: #b9ad97;
+  max-width: 320px;
 }
 
 .start-button {
-  background-color: #d93900;
-  color: #ffffff;
+  background-color: #ffcf6b;
+  color: #241f2e;
   display: flex;
   align-items: center;
   justify-content: center;
   line-height: 1;
   border: none;
-  padding: 6px 16px;
-  height: 28px;
+  padding: 10px 22px;
   font-size: 1.1em;
-  border-radius: 12px;
+  font-weight: bold;
+  border-radius: 14px;
   cursor: pointer;
-  transition: background-color 0.2s ease;
+  transition: transform 0.15s ease, background-color 0.2s ease;
 }
 
-.footer {
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  gap: 12px;
-  font-size: 0.8em;
-  color: #666666;
-}
-
-.docs-link {
-  cursor: pointer;
-}
-
-.divider {
-  color: rgba(0, 0, 0, 0.1);
+.start-button:hover {
+  transform: scale(1.05);
+  background-color: #ffd98a;
 }

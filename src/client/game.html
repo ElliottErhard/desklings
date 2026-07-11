@@ -2,15 +2,33 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" />
     <link rel="stylesheet" href="game.css" />
-    <title>Phaser - Template</title>
+    <title>Desklings</title>
   </head>
 
   <body>
-    <div id="app">
-      <div id="game-container"></div>
+    <div id="game-container"></div>
+
+    <div id="ui">
+      <section id="intro" class="screen">
+        <h1 class="logo">Desklings</h1>
+        <p class="sub" id="intro-sub">Something is living in your desk.</p>
+        <div class="streak" id="intro-streak"></div>
+        <button id="start-btn">Search the desk</button>
+        <p class="foot" id="intro-foot">A new critter burrows in every day.</p>
+      </section>
+
+      <section id="hud" class="screen hud hidden">
+        <div id="lives"></div>
+        <div id="clue"></div>
+        <div id="stats"><span id="moves">Moves: 0</span> &middot; <span id="timer">0:00</span></div>
+        <div id="status"></div>
+      </section>
+
+      <section id="journal" class="screen hidden"></section>
     </div>
+
     <script type="module" src="game.ts"></script>
   </body>
 </html>

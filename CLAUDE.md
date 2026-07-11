@@ -1,0 +1,138 @@
+# Desklings
+
+A cozy hidden-critter game for Reddit's **Games with a Hook** hackathon (Devpost,
+deadline **Jul 15 2026**). Built on the official Reddit Devvit Web template, but
+the game is **three.js** (real 3D), not Phaser.
+
+## Visual style (2026-07-11 upgrade)
+Cohesive **stylized workstation** (Route A: upgraded in-code, NOT external models
+— user chose this to stay slop-proof). Realistic layout: monitor center (glowing
+screen), keyboard + mouse on a mat up front, mug, potted plant, books, papers, pen
+holder, headphones, warm desk lamp. Rendering: `RoundedBoxGeometry` for soft edges,
+per-material shading (matte/plastic/metal/wood/ceramic/glow), `ACESFilmicToneMapping`,
+soft PCF shadows (2048, radius), and a subtle `UnrealBloomPass` (`EffectComposer`)
+on the emissive screen + lamp bulb. **Tuning knobs** if it looks off: bloom
+strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
+`emissiveIntensity` + its `PointLight` intensity (over-bright = blowout).
+
+## Camera (2026-07-11)
+Not strictly fixed anymore: a **damped parallax that eases toward the cursor**
+(`aimX/aimY` → `curX/curY` in `update()`), on a bigger desk. Roam is **capped** so
+it glimpses but never peeks fully behind cover (would break the rummage), and
+**reduced to 0.35× while dragging** so manipulating objects stays steady. Mobile
+has no hover, so on `pointerType:'touch'` the camera follows the finger during a
+drag and **recenters on release**. Tuning: `camBasePos`/`camBaseLook`, the `*1.8/
+*0.9/*3.4/*1.4` multipliers, and ease rate `dt*4` in `update()`.
+
+## Physics (2026-07-11, cannon-es — "scoped physics")
+The ~17 props are **cannon-es rigid bodies** (pure JS, no wasm — chosen over Rapier
+to avoid wasm-bundling risk in the Devvit webview). They collide (no clipping), get
+shoved, and can be knocked/dragged off the desk. Design:
+- Each `build*()` sets `group.userData.phys = {hx,hy,hz,mass}`; `register()` creates
+  a DYNAMIC body with a Box collider **offset up by `hy`** (body origin = desk-contact
+  point = the visual group origin, so mesh↔body sync is 1:1 and bodies are bottom-heavy
+  = stable). Desk = one STATIC box (half 8/0.25/3.6), top at y=0.25 (`DESK_TOP`).
+- **Grab = kinematic**: on grab the body becomes KINEMATIC and is slid on the desk
+  plane at y=`DESK_TOP` (pushes dynamic neighbours); on release → DYNAMIC (settles).
+  Drag is clamped to just past the desk edges so you *can* drop things off.
+- **Lives**: `START_LIVES=3` (hearts HUD). A body falling below y<-1 → `loseLife()`
+  (respawn it + −1 heart); 0 hearts → "It slipped away", soft-reset the hunt.
+- Critter is **NOT** a physics body — still a non-physics occluder that stays put;
+  rummaging the physics props exposes it, then click to catch (raycast).
+- **Monitor collider is narrowed** to its base footprint (`hx:1.2`) so the wide screen
+  housing doesn't overlap neighbours and explode on step 1. Watch this for any big prop.
+- **Removed the openable drawers** (don't fit rigid-body physics); cabinet is now a
+  plain box. **Papers = one physics body** for now (individual-sheet scatter = a TODO).
+- `update()` does `world.step(1/60, dt, 3)` then syncs each group pos/quat from its body.
+
+**Known tuning TODO (needs playtest — can't judge feel from screenshots):** prop-vs-prop
+push can interpenetrate a bit (mass ratios / contact stiffness); drop-off sensitivity;
+grabbed-object velocity feel; papers-scatter.
+
+## The game (a daily hidden-object hunt)
+A big 3D workstation with ~17 physics-driven objects. Each day
+everyone hunts the same **daily critter** (date-seeded); a one-line **clue** hints
+its hiding category ("dark/warm/paper/leafy"). You **drag objects aside and pull
+drawers open** to rummage — the critter is small and **hidden by real 3D
+occlusion** (no telegraph). You must **spot it and click it** to catch (forgiving
+tap target). Score = **fewest objects moved + time**. Then: streak, a collection
+Dex, and a community percentile ("beat 28% of today's hunters"). Find-it = done;
+perspective locked, critter stays put (no chase — deliberate, 2026-07-11).
+
+**Anti-frustration:** after 35s a gold hint marker floats above the critter's
+region. **Spoiler-proof:** the daily *critter+clue* is shared, but the *hiding
+spot* is per-player random (weighted 70% toward the clue's category).
+
+**Why this shape:** from the 24 winners of the near-identical Jan 2026 "Daily
+Games" hackathon — find-and-catch is an *uncrowded lane*; a tactile 3D rummage is
+a stronger "wow"; daily+streak+Dex+percentile is the retention spine. **Tradeoff:
+three.js FORFEITS the $5K Best-Phaser prize** (user chose this, 2026-07-10). All
+geometry authored in code — no external models — to stay cohesive + slop-proof.
+
+## Scope (Tiers 1-3 DONE; polish remains)
+Built & verified: daily seed + clue, drag-rummage, occlusion hiding, spot-and-click
+catch, moves+time score, streak, Dex, community percentile, shareable result,
+"already done today" → **practice** mode. Server endpoints (`/api/daily-state`,
+`/api/solve`) use Redis; the client **degrades to localStorage** when the server
+isn't running (so plain local preview still plays).
+**Remaining polish (next):** audio/juice (drawer/rustle/catch SFX, catch
+celebration), score rating/par + personal best, in-session return pull (countdown,
+Dex progress, streak stakes), first-run onboarding, mobile pass. **Parked:**
+user-hidden UGC layer, weekly narrative meta.
+
+## Layout (Devvit Web template conventions — see AGENTS.md)
+- `src/client/` — three.js webview (Vite). Entrypoints per `devvit.json`:
+  `splash.html` (inline feed card) + `game.html` (expanded game, has the DOM
+  overlay skeleton for Intro/HUD/Journal).
+  - `palette.ts` — `PAL` (three.js hex colors) + `CSS` (UI colors).
+  - `critters.ts` — re-exports `src/shared/daily`, plus `pickRandomSpecies` (for
+    practice hunts).
+  - `scene.ts` — `DeskGame`: builds the 3D desk/objects/critter, lighting, the
+    drag-rummage + spot-and-click logic (`onDown` decides catch-vs-drag by raycast),
+    occlusion hiding, `searching → found` state, hint marker, hand-rolled tweens.
+  - `ui.ts` — `createUI()`: intro (with streak) / HUD (clue+moves+timer) / Journal
+    (community stats, streak, Dex, share); daily vs practice variants.
+  - `net.ts` — `fetchState`/`submitSolve`; try the server, else localStorage.
+  - `game.ts` — bootstraps everything, wires daily vs practice, RAF loop.
+- `src/server/routes/api.ts` — `/api/daily-state` + `/api/solve` (Redis: streak,
+  `dex:*` collection, `done:*` gate, `day:*` sorted-set leaderboard for percentile).
+- `src/shared/daily.ts` — `SPECIES` roster, `dayKey`, seeded `dailySpecies`, clues
+  (source of truth shared by client + server). `src/shared/api.ts` — endpoint types.
+
+**HUD is `pointer-events:none`** so taps fall through to the 3D canvas; Intro and
+Journal are `pointer-events:auto` and block. Camera is a fixed `PerspectiveCamera`
+(no OrbitControls). Renderer fits `#game-container` (full viewport) via `resize()`.
+
+## Commands
+- `npm run build` — vite build (client + server). **Passes.**
+- `npm run type-check` — `tsc --build`. **Passes clean.**
+- Lint: the template's `npm run lint` glob is quoted for POSIX and fails on
+  Windows shells; run `npx eslint src --ext .ts` instead (clean).
+- `npm run login` → `npm run dev` (= `devvit playtest`) — **needs interactive
+  Reddit auth + a test subreddit** (must be done by a human, not the agent).
+
+## Verifying gameplay locally without Devvit
+`game.html` is pure three.js (only `splash.ts` imports `@devvit/web/client`), and
+`net.ts` falls back to localStorage, so the full loop plays offline:
+`cd dist/client && python -m http.server 8099` then open `/game.html`.
+(Reset local progress with `localStorage.clear()` — otherwise "already done today"
+routes you into practice mode.)
+
+## Gotchas
+- three.js 0.185. `exactOptionalPropertyTypes` is on: declare fields you assign
+  `undefined` to as `T | undefined` (or `onDone?: (() => void) | undefined`), not
+  bare `field?: T`. AGENTS.md also forbids type casts — the tween system uses a
+  structural `Vec3Like` so it works on both `Vector3` and `Euler` without a cast.
+- Use `THREE.PCFShadowMap` (PCFSoftShadowMap logs a deprecation warning here).
+- No external models/images by design — all geometry authored in `scene.ts`.
+- When a critter hides in a drawer it's `add()`ed as a child of that drawer group;
+  on `start()` reset use `critter.removeFromParent()` (not `scene.remove`).
+- **Occlusion hiding only works behind TALL objects** (high-front camera). Flat/tiny
+  objects (keyboard, mouse, papers) are `canHide:false` in `register()` — draggable
+  clutter, but the critter never hides there. Every clue Category must have ≥1
+  `canHide` spot (the "tech" category's only one is the movable monitor). Hidden
+  critter sits at y≈0.38, tucked `baseZ-0.62` behind its object.
+- three.js addons import from `three/examples/jsm/...js` (RoundedBoxGeometry,
+  EffectComposer, RenderPass, UnrealBloomPass, OutputPass) — resolve fine via
+  `@types/three`. `render()` goes through the composer, not `renderer.render`;
+  `resize()` must call `composer.setSize` too.
