@@ -1,6 +1,16 @@
 // Cozy, cohesive workstation palette. Numbers for three.js, strings for the DOM.
 export const PAL = {
   bg: 0x14121a,
+
+  // Room (set dressing — everything dimmer than the desk).
+  wall: 0x262032,
+  wallTrim: 0x191521,
+  floor: 0x211b28,
+  rug: 0x2e2537,
+  windowFrame: 0x1c1824,
+  windowSky: 0x36486b,
+  shelfWood: 0x50361f,
+
   deskTop: 0x7d5836,
   deskEdge: 0x5a3d24,
   deskMat: 0x24272f,

@@ -6,7 +6,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { PAL } from './palette';
-import { Category, Species } from './critters';
+import { Category, clueFor, Species } from './critters';
+import { sfx } from './audio';
 
 type Ease = (t: number) => number;
 const easeOutBack: Ease = (t) => {
@@ -52,9 +53,21 @@ export class DeskGame {
   private grabbed: Prop | null = null;
   private grabOffX = 0;
   private grabOffZ = 0;
+  private dragTX = 0;
+  private dragTZ = 0;
 
   private critter!: THREE.Group;
+  private critterBody: THREE.Mesh | null = null;
+  private critterAntennae: THREE.Group | null = null;
+  private critterEyes: THREE.Mesh[] = [];
+  private blinkT = 3;
+  private readonly focus = new THREE.Vector3();
+  private readonly focusCam = new THREE.Vector3();
+  private readonly lookMix = new THREE.Vector3();
+  private foundT = 0;
   private tweens: Tween[] = [];
+  private screenCanvas!: HTMLCanvasElement;
+  private screenTex!: THREE.CanvasTexture;
 
   private species!: Species;
   private state: 'idle' | 'searching' | 'found' = 'idle';
@@ -89,6 +102,9 @@ export class DeskGame {
     this.world.allowSleep = true;
     this.world.defaultContactMaterial.friction = 0.55;
     this.world.defaultContactMaterial.restitution = 0.02;
+    // Stiffer contacts = less visible interpenetration when shoving props.
+    this.world.defaultContactMaterial.contactEquationStiffness = 5e7;
+    this.world.defaultContactMaterial.contactEquationRelaxation = 4;
     const solver = new CANNON.GSSolver();
     solver.iterations = 24;
     this.world.solver = solver;
@@ -108,11 +124,12 @@ export class DeskGame {
     wall(8, 0.2, 0, 3.7);
 
     this.addLights();
+    this.buildRoom();
     this.buildDesk();
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.4, 0.5, 0.86));
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.5, 0.88));
     this.composer.addPass(new OutputPass());
 
     this.renderer.domElement.addEventListener('pointerdown', (e) => this.onDown(e));
@@ -179,6 +196,228 @@ export class DeskGame {
     this.scene.add(screenLight);
   }
 
+  // ---- room set dressing (no physics) ------------------------------------
+
+  private buildRoom(): void {
+    const wall = this.mesh(new THREE.PlaneGeometry(64, 32), this.matte(PAL.wall), false);
+    wall.position.set(0, 8, -7.2);
+    this.scene.add(wall);
+    const trim = this.rbox(64, 0.7, 0.26, this.matte(PAL.wallTrim), 0.04);
+    trim.position.set(0, -3.35, -7.05);
+    trim.castShadow = false;
+    this.scene.add(trim);
+    const floor = this.mesh(new THREE.PlaneGeometry(64, 44), this.matte(PAL.floor), false);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -3.7;
+    this.scene.add(floor);
+    const rug = this.cyl(10.5, 10.5, 0.07, this.matte(PAL.rug), 40);
+    rug.scale.z = 0.62;
+    rug.position.set(0, -3.66, 1.5);
+    rug.castShadow = false;
+    this.scene.add(rug);
+
+    // Window (off-left): a dim moonlit night, light spilling toward the desk.
+    const win = new THREE.Group();
+    const frame = this.rbox(4.6, 6.0, 0.3, this.matte(PAL.windowFrame), 0.05);
+    win.add(frame);
+    const sky = this.mesh(new THREE.PlaneGeometry(3.9, 5.3), this.glow(PAL.windowSky, 0.5), false);
+    sky.position.z = 0.17;
+    win.add(sky);
+    const moon = this.mesh(new THREE.CircleGeometry(0.42, 24), this.glow(0xd8e2f2, 0.85), false);
+    moon.position.set(1.05, 1.6, 0.18);
+    win.add(moon);
+    const barV = this.rbox(0.16, 5.4, 0.14, this.matte(PAL.windowFrame), 0.03);
+    barV.position.z = 0.2;
+    win.add(barV);
+    const barH = this.rbox(4.0, 0.16, 0.14, this.matte(PAL.windowFrame), 0.03);
+    barH.position.z = 0.2;
+    win.add(barH);
+    const sill = this.rbox(5.0, 0.22, 0.6, this.matte(PAL.windowFrame), 0.05);
+    sill.position.set(0, -3.15, 0.2);
+    win.add(sill);
+    win.position.set(-10.2, 5.6, -7.15);
+    this.scene.add(win);
+    const moonlight = new THREE.PointLight(0x7d97c4, 3.2, 22, 2);
+    moonlight.position.set(-9.5, 5.6, -4.8);
+    this.scene.add(moonlight);
+
+    // "Missing" poster (code-drawn) — a little lore on the wall.
+    const posterTex = this.drawPoster();
+    const poster = this.mesh(
+      new THREE.PlaneGeometry(2.6, 3.5),
+      // Faint self-light so it reads on the unlit side of the wall.
+      new THREE.MeshStandardMaterial({ map: posterTex, emissive: 0xffffff, emissiveMap: posterTex, emissiveIntensity: 0.34, roughness: 0.9 }),
+      false
+    );
+    poster.position.set(5.1, 5.6, -7.12);
+    poster.rotation.z = -0.03;
+    this.scene.add(poster);
+
+    // Floating shelf with a couple of forgotten things.
+    const shelf = new THREE.Group();
+    const plank = this.rbox(4.6, 0.2, 1.1, this.wood(PAL.shelfWood), 0.05);
+    shelf.add(plank);
+    [0x8a4a3e, 0x3e5a78].forEach((c, i) => {
+      const b = this.rbox(0.28, 1.15, 0.85, this.matte(c), 0.03);
+      b.position.set(-1.5 + i * 0.34, 0.68, 0);
+      b.rotation.z = i === 1 ? -0.16 : 0;
+      shelf.add(b);
+    });
+    const pot = this.cyl(0.26, 0.2, 0.4, this.ceramic(0x8a6a52));
+    pot.position.set(1.3, 0.3, 0);
+    shelf.add(pot);
+    const sprig = this.mesh(new THREE.ConeGeometry(0.16, 0.7, 6), this.matte(PAL.plantDark));
+    sprig.position.set(1.3, 0.8, 0);
+    shelf.add(sprig);
+    shelf.position.set(9.6, 3.1, -6.55);
+    this.scene.add(shelf);
+  }
+
+  private drawPoster(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 344;
+    const x = c.getContext('2d')!;
+    x.fillStyle = '#ddd2b8';
+    x.fillRect(0, 0, 256, 344);
+    x.strokeStyle = '#6a5c44';
+    x.lineWidth = 6;
+    x.strokeRect(10, 10, 236, 324);
+    x.fillStyle = '#3a3226';
+    x.textAlign = 'center';
+    x.font = 'bold 30px Georgia, serif';
+    x.fillText('HAVE YOU', 128, 62);
+    x.fillText('SEEN IT?', 128, 96);
+    // Critter silhouette: blob body, eye stalks, feet.
+    x.fillStyle = '#4a4030';
+    x.beginPath();
+    x.arc(128, 195, 52, 0, Math.PI * 2);
+    x.fill();
+    for (const sx of [-18, 18]) {
+      x.beginPath();
+      x.moveTo(128 + sx * 0.6, 150);
+      x.lineTo(128 + sx, 118);
+      x.lineWidth = 7;
+      x.strokeStyle = '#4a4030';
+      x.stroke();
+      x.beginPath();
+      x.arc(128 + sx, 114, 9, 0, Math.PI * 2);
+      x.fill();
+    }
+    for (const fx of [-24, 24]) {
+      x.beginPath();
+      x.ellipse(128 + fx, 248, 15, 10, 0, 0, Math.PI * 2);
+      x.fill();
+    }
+    x.font = 'italic 19px Georgia, serif';
+    x.fillText('last seen: my desk', 128, 292);
+    x.font = 'bold 16px Georgia, serif';
+    x.fillText('REWARD: one paperclip', 128, 318);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  // The monitor "desktop": wallpaper + taskbar + a sticky note with today's
+  // clue (diegetic). Redrawn once per hunt — no per-frame cost.
+  private drawScreen(clue: string): void {
+    const c = this.screenCanvas;
+    const x = c.getContext('2d')!;
+    const w = c.width;
+    const h = c.height;
+    // Dusk-gradient wallpaper.
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#20304f');
+    g.addColorStop(0.65, '#3a3057');
+    g.addColorStop(1, '#4a3a5e');
+    x.fillStyle = g;
+    x.fillRect(0, 0, w, h);
+    // Soft moon + glow.
+    const mg = x.createRadialGradient(150, 92, 6, 150, 92, 70);
+    mg.addColorStop(0, 'rgba(235,240,250,0.95)');
+    mg.addColorStop(0.28, 'rgba(220,228,245,0.55)');
+    mg.addColorStop(1, 'rgba(220,228,245,0)');
+    x.fillStyle = mg;
+    x.beginPath();
+    x.arc(150, 92, 70, 0, Math.PI * 2);
+    x.fill();
+    x.fillStyle = '#e8edf8';
+    x.beginPath();
+    x.arc(150, 92, 24, 0, Math.PI * 2);
+    x.fill();
+    // Rolling hills.
+    x.fillStyle = '#252040';
+    x.beginPath();
+    x.ellipse(140, h + 30, 320, 110, 0, Math.PI, 0);
+    x.fill();
+    x.fillStyle = '#1c1834';
+    x.beginPath();
+    x.ellipse(480, h + 40, 340, 96, 0, Math.PI, 0);
+    x.fill();
+    // A tiny deskling silhouette watching the moon.
+    x.fillStyle = '#131024';
+    x.beginPath();
+    x.arc(388, 262, 17, 0, Math.PI * 2);
+    x.fill();
+    for (const sx of [-6, 6]) {
+      x.strokeStyle = '#131024';
+      x.lineWidth = 2.5;
+      x.beginPath();
+      x.moveTo(388 + sx * 0.6, 248);
+      x.lineTo(388 + sx, 238);
+      x.stroke();
+      x.beginPath();
+      x.arc(388 + sx, 236, 3, 0, Math.PI * 2);
+      x.fill();
+    }
+    // Sticky note with the clue.
+    x.save();
+    x.translate(514, 84);
+    x.rotate(0.05);
+    x.fillStyle = 'rgba(0,0,0,0.28)';
+    x.fillRect(-74, -64, 152, 140);
+    x.fillStyle = '#f2dd7e';
+    x.fillRect(-78, -68, 152, 140);
+    x.fillStyle = '#e5c95f';
+    x.beginPath();
+    x.moveTo(74, 44);
+    x.lineTo(74, 72);
+    x.lineTo(46, 72);
+    x.fill();
+    x.fillStyle = '#4a3f22';
+    x.font = 'italic 17px Georgia, serif';
+    x.textAlign = 'center';
+    const words = clue.split(' ');
+    let line = '';
+    let ly = -40;
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (x.measureText(test).width > 130 && line) {
+        x.fillText(line, -2, ly);
+        ly += 22;
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    if (line) x.fillText(line, -2, ly);
+    x.restore();
+    // Taskbar.
+    x.fillStyle = 'rgba(14,15,24,0.92)';
+    x.fillRect(0, h - 26, w, 26);
+    ['#5a86c4', '#c4a15a', '#6aa06a', '#a06a92'].forEach((col, i) => {
+      x.fillStyle = col;
+      x.beginPath();
+      x.arc(20 + i * 26, h - 13, 6, 0, Math.PI * 2);
+      x.fill();
+    });
+    x.fillStyle = '#cfd4e0';
+    x.font = '13px "Segoe UI", sans-serif';
+    x.textAlign = 'right';
+    x.fillText('9:41 PM', w - 12, h - 8);
+    this.screenTex.needsUpdate = true;
+  }
+
   // Create a dynamic body for a prop and wire it to its visual group.
   private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean): void {
     const phys = group.userData.phys as PhysSpec;
@@ -188,6 +427,10 @@ export class DeskGame {
     body.addShape(new CANNON.Box(new CANNON.Vec3(phys.hx, phys.hy, phys.hz)), new CANNON.Vec3(0, phys.hy, 0));
     body.position.set(x, DESK_TOP, z);
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
+    body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
+      const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
+      if (v > 1.6) sfx.knock(Math.min(1, v / 9));
+    });
     this.world.addBody(body);
     group.userData = { kind, category };
     const prop: Prop = { group, body, homeX: x, homeZ: z, canHide, category };
@@ -223,23 +466,26 @@ export class DeskGame {
       g.rotation.y = ry;
       this.register(g, 'clutter', cat, canHide);
     };
-    place(this.buildMonitor(), 0, -2.15, 'tech', true);
-    place(this.buildKeyboard(), 0, 1.5, 'tech', false, 0.02);
-    place(this.buildMouse(), 3.0, 1.55, 'tech', false, -0.15);
-    place(this.buildPhone(), -3.8, 1.7, 'tech', false, 0.2);
-    place(this.buildPapers(), 1.3, -0.5, 'paper', false, -0.2);
-    place(this.buildPenHolder(), -2.7, 0.5, 'paper', true, 0.1);
-    place(this.buildHeadphones(), -1.4, -0.9, 'dark', true, 0.3);
-    place(this.buildMug(), 2.8, -0.4, 'warm', true, 0.4);
-    place(this.buildBottle(), 4.3, -0.4, 'warm', true);
-    place(this.buildTissue(), 5.9, -0.5, 'paper', true, 0.1);
-    place(this.buildBooks(), -4.6, -0.7, 'paper', true, 0.15);
-    place(this.buildCanister(), -6.6, -0.7, 'dark', true);
-    place(this.buildLamp(), -5.7, -1.9, 'warm', true, 0.3);
-    place(this.buildFrame(), -3.2, -2.1, 'dark', true, 0.12);
-    place(this.buildSpeaker(), 3.0, -2.0, 'tech', true, -0.2);
-    place(this.buildPlant(), 4.7, -2.0, 'green', true);
-    place(this.buildCactus(), 6.3, -2.0, 'green', true);
+    // Staggered depth pockets (not one tidy back row) — better hiding spots.
+    // canHide per category: tech=monitor,speaker · dark=frame,headphones,canister
+    // · paper=books,penholder,tissue · warm=mug,lamp,bottle · green=plant,cactus.
+    place(this.buildMonitor(), 0, -2.2, 'tech', true);
+    place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
+    place(this.buildMouse(), 2.9, 1.55, 'tech', false, -0.15);
+    place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
+    place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
+    place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
+    place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
+    place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
+    place(this.buildBottle(), 4.5, 0.7, 'warm', true);
+    place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
+    place(this.buildBooks(), -5.0, -1.1, 'paper', true, 0.15);
+    place(this.buildCanister(), -6.9, -2.2, 'dark', true);
+    place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
+    place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
+    place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
+    place(this.buildPlant(), 5.0, -2.55, 'green', true);
+    place(this.buildCactus(), 6.5, 1.5, 'green', true);
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
     this.critter.visible = false;
@@ -259,9 +505,25 @@ export class DeskGame {
     const housing = this.rbox(5.4, 3.1, 0.3, this.plastic(PAL.monitorBody), 0.1);
     housing.position.y = 2.35;
     g.add(housing);
-    const screen = this.mesh(new THREE.PlaneGeometry(4.9, 2.7), this.glow(PAL.monitorScreen, 0.75), false);
+    this.screenCanvas = document.createElement('canvas');
+    this.screenCanvas.width = 640;
+    this.screenCanvas.height = 360;
+    this.screenTex = new THREE.CanvasTexture(this.screenCanvas);
+    this.screenTex.colorSpace = THREE.SRGBColorSpace;
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0x000000,
+      emissive: 0xffffff,
+      emissiveMap: this.screenTex,
+      emissiveIntensity: 0.62,
+      roughness: 0.35,
+    });
+    this.drawScreen('Something rustled in here…');
+    const screen = this.mesh(new THREE.PlaneGeometry(4.9, 2.7), screenMat, false);
     screen.position.set(0, 2.35, 0.17);
     g.add(screen);
+    const led = this.mesh(new THREE.CircleGeometry(0.035, 10), this.glow(0x7fd0a0, 1.4), false);
+    led.position.set(2.35, 0.95, 0.17);
+    g.add(led);
     // Collider = the stand/base footprint only (narrow), so the wide screen
     // housing doesn't overlap neighbours and explode on the first physics step.
     g.userData.phys = { hx: 1.2, hy: 1.9, hz: 0.6, mass: 12 };
@@ -339,10 +601,18 @@ export class DeskGame {
   private buildBooks(): THREE.Group {
     const g = new THREE.Group();
     [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
+      const y = 0.17 + i * 0.34;
+      const ry = (i - 1) * 0.1;
       const b = this.rbox(2.6, 0.34, 1.8, this.matte(c), 0.03);
-      b.position.y = 0.17 + i * 0.34;
-      b.rotation.y = (i - 1) * 0.1;
+      b.position.y = y;
+      b.rotation.y = ry;
       g.add(b);
+      // Page edges peeking out of the fore-edge.
+      const pages = this.rbox(2.5, 0.26, 1.72, this.matte(0xe6ddc4), 0.02);
+      pages.position.set(Math.cos(ry) * 0.14, y, -Math.sin(ry) * 0.14);
+      pages.rotation.y = ry;
+      pages.castShadow = false;
+      g.add(pages);
     });
     g.userData.phys = { hx: 1.35, hy: 0.52, hz: 0.95, mass: 5 };
     return g;
@@ -369,14 +639,22 @@ export class DeskGame {
     const soil = this.cyl(0.38, 0.38, 0.06, this.matte(0x2a1f16));
     soil.position.y = 0.66;
     g.add(soil);
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const leaf = this.mesh(new THREE.ConeGeometry(0.12, 0.95, 5), i % 2 ? this.matte(PAL.plant) : this.matte(PAL.plantDark));
-      leaf.position.set(Math.cos(a) * 0.18, 1.05, Math.sin(a) * 0.18);
-      leaf.rotation.z = Math.cos(a) * 0.5;
-      leaf.rotation.x = -Math.sin(a) * 0.5;
+    // Leaves: flattened, drooping ellipsoids fanning out — reads leafy, not tent-like.
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.3;
+      const len = 0.55 + (i % 3) * 0.16;
+      const leaf = this.mesh(new THREE.SphereGeometry(0.16, 10, 8), i % 2 ? this.matte(PAL.plant) : this.matte(PAL.plantDark));
+      leaf.scale.set(0.55, 0.28, len / 0.16);
+      const lean = 0.55 + (i % 3) * 0.25;
+      leaf.position.set(Math.cos(a) * (0.3 + len * 0.55), 0.98 + (1 - lean) * 0.3, Math.sin(a) * (0.3 + len * 0.55));
+      leaf.rotation.y = -a + Math.PI / 2;
+      leaf.rotation.x = lean * 0.55;
       g.add(leaf);
     }
+    const bud = this.mesh(new THREE.SphereGeometry(0.14, 10, 8), this.matte(PAL.plant));
+    bud.scale.y = 1.6;
+    bud.position.y = 1.12;
+    g.add(bud);
     g.userData.phys = { hx: 0.44, hy: 0.68, hz: 0.44, mass: 2 };
     return g;
   }
@@ -414,11 +692,12 @@ export class DeskGame {
     shade.position.set(0, 1.55, 0.35);
     shade.rotation.x = 0.7;
     g.add(shade);
-    const bulb = this.mesh(new THREE.SphereGeometry(0.13, 12, 12), this.glow(PAL.bulb, 0.5), false);
+    const bulb = this.mesh(new THREE.SphereGeometry(0.1, 12, 12), this.glow(PAL.bulb, 0.16), false);
     bulb.position.set(0, 1.42, 0.46);
     g.add(bulb);
-    const light = new THREE.PointLight(0xffcf9a, 7, 9, 2);
-    light.position.set(0, 1.3, 0.62);
+    // Warm pool on the desk, not a flare: modest intensity, short falloff.
+    const light = new THREE.PointLight(0xffcf9a, 4.2, 7.5, 2);
+    light.position.set(0, 1.25, 0.66);
     g.add(light);
     g.userData.phys = { hx: 0.55, hy: 0.95, hz: 0.6, mass: 3 };
     return g;
@@ -529,37 +808,107 @@ export class DeskGame {
     return g;
   }
 
-  private buildCritter(color: number, shade: number): THREE.Group {
+  private buildCritter(color: number, shade: number, id = ''): THREE.Group {
     const g = new THREE.Group();
     g.userData = { kind: 'critter' };
     const body = this.mesh(new THREE.SphereGeometry(0.5, 20, 16), new THREE.MeshStandardMaterial({ color, roughness: 0.55 }));
     g.add(body);
+    this.critterBody = body;
+    this.critterEyes = [];
     for (const ex of [-0.18, 0.18]) {
       const white = this.mesh(new THREE.SphereGeometry(0.15, 14, 14), this.matte(0xffffff), false);
       white.position.set(ex, 0.08, 0.42);
       g.add(white);
+      this.critterEyes.push(white);
       const pupil = this.mesh(new THREE.SphereGeometry(0.07, 10, 10), this.matte(0x2a2320), false);
       pupil.position.set(ex, 0.08, 0.54);
       g.add(pupil);
+      // Tiny glint so eyes catch the light in shadowy hiding spots.
+      const glint = this.mesh(new THREE.SphereGeometry(0.024, 8, 8), this.glow(0xffffff, 1.1), false);
+      glint.position.set(ex + 0.025, 0.13, 0.585);
+      g.add(glint);
     }
+    const antennae = new THREE.Group();
     for (const ax of [-0.16, 0.16]) {
       const stalk = this.cyl(0.03, 0.03, 0.34, this.matte(shade), 6);
       stalk.position.set(ax, 0.62, 0);
       stalk.rotation.z = ax > 0 ? -0.25 : 0.25;
-      g.add(stalk);
+      antennae.add(stalk);
       const tip = this.mesh(new THREE.SphereGeometry(0.08, 10, 10), this.matte(shade), false);
       tip.position.set(ax * 1.4, 0.78, 0);
-      g.add(tip);
+      antennae.add(tip);
     }
+    g.add(antennae);
+    this.critterAntennae = antennae;
     for (const fx of [-0.24, 0.24]) {
       const foot = this.mesh(new THREE.SphereGeometry(0.14, 10, 10), this.matte(shade));
       foot.position.set(fx, -0.42, 0.16);
       foot.scale.y = 0.7;
       g.add(foot);
     }
+    this.addSpeciesFeatures(g, antennae, color, shade, id);
     const hit = this.mesh(new THREE.SphereGeometry(0.7, 8, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }), false);
     g.add(hit);
     return g;
+  }
+
+  // Species-specific silhouette features so the Dex reads as different
+  // creatures, not palette swaps.
+  private addSpeciesFeatures(g: THREE.Group, antennae: THREE.Group, color: number, shade: number, id: string): void {
+    if (id === 'dustling') {
+      // Fluff bumps all over the crown.
+      for (const [bx, by, bz, r] of [[-0.22, 0.38, 0.1, 0.16], [0.16, 0.42, -0.06, 0.19], [0.02, 0.34, 0.3, 0.13], [-0.06, 0.44, -0.28, 0.15]] as const) {
+        const bump = this.mesh(new THREE.SphereGeometry(r, 10, 8), this.matte(color));
+        bump.position.set(bx, by, bz);
+        g.add(bump);
+      }
+    } else if (id === 'clipling') {
+      // Squared-off paperclip-loop ears instead of round antenna tips.
+      antennae.visible = false;
+      for (const ax of [-0.24, 0.24]) {
+        const loop = this.mesh(new THREE.TorusGeometry(0.14, 0.035, 6, 4), this.metal(0xb9c2cc));
+        loop.position.set(ax, 0.58, 0);
+        loop.rotation.z = ax > 0 ? -0.3 : 0.3;
+        loop.rotation.x = 0.15;
+        g.add(loop);
+      }
+    } else if (id === 'crumbz') {
+      // Crumb horns + a full round belly.
+      for (const [hx, hy] of [[-0.14, 0.5], [0.1, 0.54], [0.3, 0.42]] as const) {
+        const crumb = this.mesh(new THREE.ConeGeometry(0.09, 0.2, 5), this.matte(shade));
+        crumb.position.set(hx, hy, 0.05);
+        crumb.rotation.z = -hx * 1.4;
+        g.add(crumb);
+      }
+      const belly = this.mesh(new THREE.SphereGeometry(0.3, 14, 12), this.matte(0xe8c98a), false);
+      belly.position.set(0, -0.18, 0.28);
+      belly.scale.z = 0.62;
+      g.add(belly);
+    } else if (id === 'inkwisp') {
+      // A wispy droplet tail, like a running ink blot.
+      const tail = this.mesh(new THREE.ConeGeometry(0.2, 0.7, 10), new THREE.MeshStandardMaterial({ color, roughness: 0.35 }));
+      tail.position.set(0, 0.28, -0.48);
+      tail.rotation.x = -2.3;
+      g.add(tail);
+      const drip = this.mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshStandardMaterial({ color: shade, roughness: 0.35 }), false);
+      drip.position.set(0.12, -0.32, -0.5);
+      g.add(drip);
+    } else if (id === 'glimmer') {
+      // A faintly glowing gem on the forehead.
+      const gem = this.mesh(new THREE.OctahedronGeometry(0.12), this.glow(0x9df2e6, 0.9), false);
+      gem.position.set(0, 0.42, 0.34);
+      gem.rotation.z = 0.4;
+      g.add(gem);
+    } else if (id === 'ember') {
+      // A little flame tuft that never goes out.
+      antennae.visible = false;
+      const flameO = this.mesh(new THREE.ConeGeometry(0.16, 0.4, 8), this.glow(0xff9a52, 0.8), false);
+      flameO.position.set(0, 0.66, 0);
+      g.add(flameO);
+      const flameI = this.mesh(new THREE.ConeGeometry(0.08, 0.24, 8), this.glow(0xffd98a, 1.2), false);
+      flameI.position.set(0, 0.7, 0);
+      g.add(flameI);
+    }
   }
 
   // ---- gameplay ----------------------------------------------------------
@@ -577,6 +926,7 @@ export class DeskGame {
     this.onLives(this.lives);
     this.onStatus('');
     this.clearHint();
+    this.drawScreen(clueFor(species));
 
     // Reset every prop to its home resting pose.
     for (const p of this.props) {
@@ -589,7 +939,7 @@ export class DeskGame {
     }
 
     this.critter.removeFromParent();
-    this.critter = this.buildCritter(species.color, species.shade);
+    this.critter = this.buildCritter(species.color, species.shade, species.id);
     this.critter.scale.setScalar(0.5);
     this.critter.visible = true;
     this.scene.add(this.critter);
@@ -628,11 +978,14 @@ export class DeskGame {
       this.grabOffX = prop.body.position.x - this.dragPoint.x;
       this.grabOffZ = prop.body.position.z - this.dragPoint.z;
     }
+    this.dragTX = prop.body.position.x;
+    this.dragTZ = prop.body.position.z;
     if (!this.moved.has(prop)) {
       this.moved.add(prop);
       this.moves += 1;
       this.onMoves(this.moves);
     }
+    sfx.grab();
   }
 
   private onMove(e: PointerEvent): void {
@@ -644,12 +997,10 @@ export class DeskGame {
     if (!prop || this.state !== 'searching') return;
     if (!this.rayToPlane(e)) return;
     // Allow dragging slightly past the desk edges — release it there and it
-    // falls off (costing a life). Normal centre rummaging stays safe.
-    const nx = clamp(this.dragPoint.x + this.grabOffX, -9, 9);
-    const nz = clamp(this.dragPoint.z + this.grabOffZ, -4.4, 5.2);
-    const b = prop.body;
-    b.velocity.set((nx - b.position.x) * 12, 0, (nz - b.position.z) * 12);
-    b.position.set(nx, DESK_TOP, nz);
+    // falls off (costing a life). Normal centre rummaging stays safe. The body
+    // itself chases this target in update() at a bounded speed.
+    this.dragTX = clamp(this.dragPoint.x + this.grabOffX, -9, 9);
+    this.dragTZ = clamp(this.dragPoint.z + this.grabOffZ, -4.4, 5.2);
   }
 
   private onUp(e: PointerEvent): void {
@@ -657,6 +1008,7 @@ export class DeskGame {
       this.grabbed.body.type = CANNON.Body.DYNAMIC;
       this.grabbed.body.wakeUp();
       this.grabbed = null;
+      sfx.drop();
     }
     if (e.pointerType === 'touch') {
       this.aimX = 0;
@@ -669,11 +1021,24 @@ export class DeskGame {
     this.state = 'found';
     this.grabbed = null;
     this.clearHint();
+    this.foundT = 0;
     this.critter.getWorldPosition(this.worldPos);
-    this.puff(this.worldPos);
-    this.tweens.push({ target: this.critter.scale, fromX: 0.5, fromY: 0.5, fromZ: 0.5, toX: 0.8, toY: 0.8, toZ: 0.8, t: 0, dur: 0.3, ease: easeOutBack });
+    this.focus.copy(this.worldPos);
+    // Reset idle squash so the celebration tweens own the pose.
+    if (this.critterBody) this.critterBody.scale.set(1, 1, 1);
+    this.confetti(this.worldPos, [this.species.color, this.species.shade, 0xffcf6b, 0xf3ecd8]);
+    this.tweens.push({ target: this.critter.scale, fromX: 0.5, fromY: 0.5, fromZ: 0.5, toX: 0.85, toY: 0.85, toZ: 0.85, t: 0, dur: 0.35, ease: easeOutBack });
+    // Happy hop: up, then settle.
+    const py = this.critter.position.y;
+    const px = this.critter.position.x;
+    const pz = this.critter.position.z;
+    this.tweens.push({
+      target: this.critter.position, fromX: px, fromY: py, fromZ: pz, toX: px, toY: py + 0.55, toZ: pz, t: 0, dur: 0.3, ease: easeOutCubic,
+      onDone: () => this.tweens.push({ target: this.critter.position, fromX: px, fromY: py + 0.55, fromZ: pz, toX: px, toY: py + 0.1, toZ: pz, t: 0, dur: 0.28, ease: easeOutBack }),
+    });
     this.onStatus('Gotcha!');
-    window.setTimeout(() => this.onCaught(this.species, this.moves, this.elapsed * 1000), 1050);
+    sfx.catch();
+    window.setTimeout(() => this.onCaught(this.species, this.moves, this.elapsed * 1000), 1650);
   }
 
   private loseLife(prop: Prop): void {
@@ -690,9 +1055,11 @@ export class DeskGame {
     this.onLives(this.lives);
     if (this.lives <= 0) {
       this.state = 'idle';
+      sfx.fail();
       this.onStatus('It slipped away! Resetting…');
       window.setTimeout(() => this.start(this.species), 1500);
     } else {
+      sfx.lose();
       this.onStatus('Careful — keep it on the desk!');
       window.setTimeout(() => {
         if (this.state === 'searching') this.onStatus('');
@@ -729,6 +1096,29 @@ export class DeskGame {
     }
   }
 
+  // A proper celebration burst: species-colored flecks thrown up and out.
+  private confetti(at: THREE.Vector3, colors: number[]): void {
+    for (let i = 0; i < 30; i++) {
+      const col = colors[i % colors.length]!;
+      const fleck = this.mesh(new THREE.BoxGeometry(0.1, 0.14, 0.02), new THREE.MeshBasicMaterial({ color: col }), false);
+      fleck.position.copy(at);
+      fleck.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      this.scene.add(fleck);
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.6 + Math.random() * 1.6;
+      const up = 0.7 + Math.random() * 1.5;
+      const dur = 0.65 + Math.random() * 0.45;
+      this.tweens.push({
+        target: fleck.position,
+        fromX: at.x, fromY: at.y, fromZ: at.z,
+        toX: at.x + Math.cos(a) * r, toY: at.y + up - 1.3, toZ: at.z + Math.sin(a) * r,
+        t: 0, dur, ease: easeOutCubic,
+        onDone: () => this.scene.remove(fleck),
+      });
+    }
+    this.puff(at);
+  }
+
   private clearHint(): void {
     if (this.hintMark) {
       this.scene.remove(this.hintMark);
@@ -748,6 +1138,22 @@ export class DeskGame {
   // ---- loop --------------------------------------------------------------
 
   update(dt: number): void {
+    // Chase the drag target at a bounded speed (frame-rate independent):
+    // neighbours get pushed no faster than maxSpeed, which keeps the solver
+    // from tunnelling/interpenetrating on fast flicks.
+    if (this.grabbed && dt > 0) {
+      const b = this.grabbed.body;
+      const dx = this.dragTX - b.position.x;
+      const dz = this.dragTZ - b.position.z;
+      const dist = Math.hypot(dx, dz);
+      const maxD = 15 * dt;
+      const s = dist > maxD ? maxD / dist : 1;
+      const nx = b.position.x + dx * s;
+      const nz = b.position.z + dz * s;
+      b.velocity.set((nx - b.position.x) / dt, 0, (nz - b.position.z) / dt);
+      b.position.set(nx, DESK_TOP, nz);
+    }
+
     this.world.step(1 / 60, dt, 3);
 
     // Sync meshes, and catch any prop knocked off the desk.
@@ -776,9 +1182,23 @@ export class DeskGame {
       this.onTick(this.elapsed * 1000);
       this.maybeHint();
       if (this.hintMark) this.hintMark.position.y += Math.sin(this.elapsed * 4) * dt * 0.6;
+
+      // Idle life: breathing squash, antenna sway, the occasional blink.
+      // Amplitudes are tiny so nothing telegraphs through cover.
+      if (this.critter.visible && this.critterBody) {
+        const t = this.elapsed;
+        this.critterBody.scale.y = 1 + Math.sin(t * 2.6) * 0.045;
+        this.critterBody.scale.x = 1 - Math.sin(t * 2.6) * 0.022;
+        if (this.critterAntennae) this.critterAntennae.rotation.z = Math.sin(t * 1.7) * 0.09;
+        this.blinkT -= dt;
+        const lidScale = this.blinkT < 0.13 ? 0.12 : 1;
+        for (const eye of this.critterEyes) eye.scale.y = lidScale;
+        if (this.blinkT <= 0) this.blinkT = 2.2 + Math.random() * 3.4;
+      }
     }
     if (this.state === 'found' && this.critter.visible) {
       this.critter.rotation.y += dt * 1.2;
+      this.foundT = Math.min(1, this.foundT + dt * 1.4);
     }
 
     const mul = this.grabbed ? 0.35 : 1;
@@ -786,7 +1206,15 @@ export class DeskGame {
     this.curX += (this.aimX * mul - this.curX) * k;
     this.curY += (this.aimY * mul - this.curY) * k;
     this.camera.position.set(this.camBasePos.x + this.curX * 1.8, this.camBasePos.y - this.curY * 0.7, this.camBasePos.z);
-    this.camera.lookAt(this.camBaseLook.x + this.curX * 3.4, this.camBaseLook.y + this.curY * 2.0, this.camBaseLook.z);
+    this.lookMix.set(this.camBaseLook.x + this.curX * 3.4, this.camBaseLook.y + this.curY * 2.0, this.camBaseLook.z);
+    if (this.state === 'found') {
+      // Ease in toward the caught critter for the celebration beat.
+      const f = easeOutCubic(this.foundT);
+      this.focusCam.set(this.focus.x * 0.55, this.focus.y + 3.4, this.focus.z + 6.2);
+      this.camera.position.lerpVectors(this.camera.position, this.focusCam, f * 0.55);
+      this.lookMix.lerpVectors(this.lookMix, this.focus, f * 0.75);
+    }
+    this.camera.lookAt(this.lookMix);
   }
 
   render(): void {
@@ -800,6 +1228,10 @@ export class DeskGame {
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     this.camera.aspect = w / h;
+    // Portrait phones: widen the FOV and pull back so the desk stays in frame.
+    const narrow = Math.max(0, 1 - this.camera.aspect);
+    this.camera.fov = 44 + narrow * 28;
+    this.camBasePos.set(0, 9.0 + narrow * 1.2, 11.4 + narrow * 5.4);
     this.camera.updateProjectionMatrix();
   }
 }

@@ -4,7 +4,7 @@ A cozy hidden-critter game for Reddit's **Games with a Hook** hackathon (Devpost
 deadline **Jul 15 2026**). Built on the official Reddit Devvit Web template, but
 the game is **three.js** (real 3D), not Phaser.
 
-## Visual style (2026-07-11 upgrade)
+## Visual style (2026-07-11 upgrade; overhauled same day)
 Cohesive **stylized workstation** (Route A: upgraded in-code, NOT external models
 — user chose this to stay slop-proof). Realistic layout: monitor center (glowing
 screen), keyboard + mouse on a mat up front, mug, potted plant, books, papers, pen
@@ -14,6 +14,37 @@ soft PCF shadows (2048, radius), and a subtle `UnrealBloomPass` (`EffectComposer
 on the emissive screen + lamp bulb. **Tuning knobs** if it looks off: bloom
 strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
 `emissiveIntensity` + its `PointLight` intensity (over-bright = blowout).
+
+## Overhaul pass (2026-07-11, spec in docs/superpowers/specs/)
+- **Room set dressing** (`buildRoom()`, no physics): wall/floor/rug, moonlit
+  window off-left (+ cool `PointLight`), code-drawn **"HAVE YOU SEEN IT?"
+  poster** (CanvasTexture, needs `emissiveMap` ~0.34 or it reads black on the
+  unlit wall side), floating shelf. Lamp moved right-back; bulb emissive 0.16.
+- **Living monitor** (`drawScreen(clue)`): CanvasTexture desktop — wallpaper,
+  moon, tiny deskling, taskbar, **sticky note showing the daily clue**
+  (diegetic). Redrawn once per `start()`. Screen mat: color black +
+  emissiveMap trick.
+- **Critter aliveness**: idle breathe/antenna-sway/blink (tiny amplitudes; refs
+  `critterBody/critterAntennae/critterEyes`), emissive pupil glints,
+  **per-species silhouettes** in `addSpeciesFeatures()` (fluff/clip-loops/
+  crumb-horns/ink-tail/gem/flame). Catch = confetti (`confetti()`), hop tweens,
+  camera ease toward `focus` (found-state lerp in `update()`), status pop CSS.
+- **Audio** (`audio.ts`): all WebAudio-synthesized (no files). Grab rustle,
+  velocity-scaled `knock` wired to cannon `collide` events (>1.6 m/s, 80ms
+  throttle), catch arpeggio, lose stings, quiet ambient hum. Unlocks on first
+  pointerdown; mute button `#mute-btn` persists in localStorage.
+- **Rating + PB**: `ratingFor(moves)` in ui.ts (Eagle-eyed ≤2 / Sharp ≤4 /
+  Thorough ≤8 / Demolition crew); PB stored as `"moves|ms"` string in
+  localStorage (`desklings-best`, no JSON casts) — daily hunts only.
+- **Onboarding**: `#coach` marks on first hunt, fade on first move,
+  `desklings-coached` flag.
+- **Drag feel**: pointermove only sets `dragTX/dragTZ`; `update()` chases the
+  target at ≤15 u/s (frame-rate independent, prevents tunnelling on flicks).
+  Contact stiffness 5e7 / relaxation 4.
+- **Portrait phones**: `resize()` widens FOV + pulls `camBasePos` back by
+  aspect deficit.
+- **Debug**: `game.html?debug` exposes `window.desklings = { game, ui }` for
+  playtesting (used to verify the catch flow end-to-end).
 
 ## Camera (2026-07-11)
 Not strictly fixed anymore: a **damped parallax that eases toward the cursor**

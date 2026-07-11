@@ -6,6 +6,10 @@ function fmt(ms: number): string {
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
 }
 
+function movesLabel(n: number): string {
+  return n === 1 ? '1 move' : `${n} moves`;
+}
+
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Missing #${id}`);
@@ -26,7 +30,17 @@ export type JournalView = {
   beatPct: number;
   avgMoves: number;
   playedCount: number;
+  best: { moves: number; ms: number } | null;
+  newBest: boolean;
 };
+
+// Fewest-moves bragging titles.
+export function ratingFor(moves: number): string {
+  if (moves <= 2) return 'Eagle-eyed';
+  if (moves <= 4) return 'Sharp';
+  if (moves <= 8) return 'Thorough';
+  return 'Demolition crew';
+}
 
 export type UI = {
   showIntro: (state: DailyState, onStart: () => void, onPractice: () => void) => void;
@@ -36,6 +50,8 @@ export type UI = {
   setLives: (n: number) => void;
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
+  showCoach: () => void;
+  hideCoach: () => void;
 };
 
 function dexRow(collection: string[]): string {
@@ -60,6 +76,7 @@ export function createUI(): UI {
   const timer = el('timer');
   const lives = el('lives');
   const status = el('status');
+  const coach = el('coach');
 
   const hide = (n: HTMLElement) => n.classList.add('hidden');
   const show = (n: HTMLElement) => n.classList.remove('hidden');
@@ -103,6 +120,11 @@ export function createUI(): UI {
     },
     setStatus(msg) {
       status.textContent = msg;
+      status.classList.remove('pop');
+      if (msg) {
+        void status.offsetWidth; // restart the animation
+        status.classList.add('pop');
+      }
     },
     showJournal(view, onAgain) {
       hide(hud);
@@ -111,7 +133,15 @@ export function createUI(): UI {
         ? ''
         : `<div class="community">You beat <b>${view.beatPct}%</b> of today's hunters · avg ${view.avgMoves} moves · ${view.playedCount.toLocaleString()} played</div>
            <div class="streak-big">🔥 ${view.streak}-day streak</div>`;
-      const shareText = `Desklings 🐛 — found today's ${sp.name} in ${view.moves} moves (${fmt(view.ms)}), beat ${view.beatPct}% of hunters. ${view.streak}-day streak.`;
+      const rating = ratingFor(view.moves);
+      const bestLine = view.practice
+        ? ''
+        : view.newBest
+          ? '<div class="best new-best">✨ New personal best!</div>'
+          : view.best
+            ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
+            : '';
+      const shareText = `Desklings 🐛 — found today's ${sp.name} in ${movesLabel(view.moves)} (${fmt(view.ms)}) — ${rating}. Beat ${view.beatPct}% of hunters. ${view.streak}-day streak.`;
       const footer = view.practice
         ? `<button id="again-btn">Hunt again</button>`
         : `<p class="daily">A new deskling burrows into your desk each day.</p>
@@ -124,7 +154,9 @@ export function createUI(): UI {
           <div class="name">${sp.name}</div>
           <div class="rarity" style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toUpperCase()}</div>
           <div class="blurb">&ldquo;${sp.blurb}&rdquo;</div>
-          <div class="time">Found in ${view.moves} moves · ${fmt(view.ms)}</div>
+          <div class="time">Found in ${movesLabel(view.moves)} · ${fmt(view.ms)}</div>
+          <div class="rating-title">${rating}</div>
+          ${bestLine}
           ${community}
           <div class="slots">${dexRow(view.collection)}</div>
           ${footer}
@@ -132,6 +164,7 @@ export function createUI(): UI {
       show(journal);
 
       el<HTMLButtonElement>('again-btn').onclick = () => onAgain();
+      coach.classList.remove('on');
       const shareBtn = document.getElementById('share-btn') as HTMLButtonElement | null;
       if (shareBtn) {
         shareBtn.onclick = () => {
@@ -139,6 +172,12 @@ export function createUI(): UI {
           shareBtn.textContent = 'Copied!';
         };
       }
+    },
+    showCoach() {
+      coach.classList.add('on');
+    },
+    hideCoach() {
+      coach.classList.remove('on');
     },
   };
 }
