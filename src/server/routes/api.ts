@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { context, redis } from '@devvit/web/server';
-import type { DailyState, SolvePayload, SolveResult } from '../../shared/api';
-import { clueFor, dailySpecies, dayKey } from '../../shared/daily';
+import type { DailyState, SolvePayload, SolveResult, Target } from '../../shared/api';
+import { clueFor, dailyTrio, dayKey, speciesById } from '../../shared/daily';
 
 export const api = new Hono();
 
@@ -29,32 +29,38 @@ type DoneSave = { moves: number; timeMs: number };
 
 api.get('/daily-state', async (c) => {
   const day = dayKey();
-  const sp = dailySpecies(day);
+  const trio = dailyTrio(day);
   const u = uid();
 
-  const [streak, collection, done, playedCount] = await Promise.all([
+  const [streak, collection, playedCount] = await Promise.all([
     getJson<StreakSave>(`streak:${u}`, { lastDay: '', count: 0 }),
     getJson<string[]>(`dex:${u}`, []),
-    getJson<DoneSave | null>(`done:${u}:${day}`, null),
     redis.zCard(`day:${day}`),
   ]);
 
-  let todayBeatPct: number | null = null;
-  if (done) {
+  // Per-species done records for today.
+  const dones = await Promise.all(trio.map((sp) => getJson<DoneSave | null>(`done:${u}:${day}:${sp.id}`, null)));
+  const targets: Target[] = trio.map((sp, i) => ({
+    speciesId: sp.id,
+    rarity: sp.rarity,
+    clue: clueFor(sp),
+    done: dones[i] !== null,
+    moves: dones[i] ? dones[i]!.moves : null,
+  }));
+
+  let commonBeatPct: number | null = null;
+  if (dones[0]) {
     const rank = await redis.zRank(`day:${day}`, u);
-    todayBeatPct = beatPct(rank ?? 0, playedCount);
+    commonBeatPct = beatPct(rank ?? 0, playedCount);
   }
 
   const body: DailyState = {
     day,
-    speciesId: sp.id,
-    clue: clueFor(sp),
+    targets,
     streak: streak.count,
     collection,
-    todayDone: done !== null,
-    todayMoves: done ? done.moves : null,
-    todayBeatPct,
-    playedCount,
+    commonBeatPct,
+    commonPlayedCount: playedCount,
   };
   return c.json(body);
 });
@@ -63,22 +69,23 @@ api.post('/solve', async (c) => {
   const day = dayKey();
   const u = uid();
   const payload = (await c.req.json()) as SolvePayload;
-  const sp = dailySpecies(day);
-  // Trust the client for the day's species (single-player, no stakes).
-  const speciesId = sp.id === payload.speciesId ? payload.speciesId : sp.id;
+  const sp = speciesById(payload.speciesId);
+  const isCommon = sp.rarity === 'Common';
 
-  const existing = await getJson<DoneSave | null>(`done:${u}:${day}`, null);
+  const doneKey = `done:${u}:${day}:${sp.id}`;
+  const existing = await getJson<DoneSave | null>(doneKey, null);
   const collection = await getJson<string[]>(`dex:${u}`, []);
+  const streak = await getJson<StreakSave>(`streak:${u}`, { lastDay: '', count: 0 });
 
   if (existing) {
     const count = await redis.zCard(`day:${day}`);
-    const rank = await redis.zRank(`day:${day}`, u);
+    const rank = isCommon ? ((await redis.zRank(`day:${day}`, u)) ?? 0) : 0;
     const sum = Number((await redis.get(`sum:${day}`)) ?? '0');
-    const streak = await getJson<StreakSave>(`streak:${u}`, { lastDay: '', count: 0 });
     const already: SolveResult = {
+      rarity: sp.rarity,
       streak: streak.count,
       collection,
-      beatPct: beatPct(rank ?? 0, count),
+      beatPct: isCommon ? beatPct(rank, count) : 0,
       avgMoves: count > 0 ? Math.round(sum / count) : payload.moves,
       playedCount: count,
       alreadyDone: true,
@@ -86,30 +93,36 @@ api.post('/solve', async (c) => {
     return c.json(already);
   }
 
-  // Record completion.
-  await redis.set(`done:${u}:${day}`, JSON.stringify({ moves: payload.moves, timeMs: payload.timeMs }));
-  await redis.zAdd(`day:${day}`, { member: u, score: payload.moves });
-  const sum = await redis.incrBy(`sum:${day}`, payload.moves);
-  const count = await redis.zCard(`day:${day}`);
-  const rank = await redis.zRank(`day:${day}`, u);
-
-  // Update streak.
-  const streak = await getJson<StreakSave>(`streak:${u}`, { lastDay: '', count: 0 });
-  const yesterday = dayKey(new Date(Date.now() - 86400000));
-  const nextCount = streak.lastDay === yesterday ? streak.count + 1 : 1;
-  await redis.set(`streak:${u}`, JSON.stringify({ lastDay: day, count: nextCount }));
-
-  // Update collection.
-  if (!collection.includes(speciesId)) {
-    collection.push(speciesId);
+  // Record this species' completion for the day.
+  await redis.set(doneKey, JSON.stringify({ moves: payload.moves, timeMs: payload.timeMs }));
+  if (!collection.includes(sp.id)) {
+    collection.push(sp.id);
     await redis.set(`dex:${u}`, JSON.stringify(collection));
   }
 
+  let nextStreak = streak.count;
+  let beat = 0;
+  let avg = payload.moves;
+  let count = await redis.zCard(`day:${day}`);
+  if (isCommon) {
+    // The Common hunt drives the shared leaderboard + streak.
+    await redis.zAdd(`day:${day}`, { member: u, score: payload.moves });
+    const sum = await redis.incrBy(`sum:${day}`, payload.moves);
+    count = await redis.zCard(`day:${day}`);
+    const rank = (await redis.zRank(`day:${day}`, u)) ?? 0;
+    beat = beatPct(rank, count);
+    avg = count > 0 ? Math.round(sum / count) : payload.moves;
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+    nextStreak = streak.lastDay === yesterday ? streak.count + 1 : 1;
+    await redis.set(`streak:${u}`, JSON.stringify({ lastDay: day, count: nextStreak }));
+  }
+
   const result: SolveResult = {
-    streak: nextCount,
+    rarity: sp.rarity,
+    streak: nextStreak,
     collection,
-    beatPct: beatPct(rank ?? 0, count),
-    avgMoves: count > 0 ? Math.round(sum / count) : payload.moves,
+    beatPct: beat,
+    avgMoves: avg,
     playedCount: count,
     alreadyDone: false,
   };

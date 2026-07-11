@@ -1,4 +1,4 @@
-import { RARITY_HEX, Species, SPECIES } from './critters';
+import { RARITY_HEX, speciesById, Species, SPECIES } from './critters';
 import { DailyState } from '../shared/api';
 
 function fmt(ms: number): string {
@@ -43,7 +43,7 @@ export function ratingFor(moves: number): string {
 }
 
 export type UI = {
-  showIntro: (state: DailyState, onStart: () => void, onPractice: () => void) => void;
+  showIntro: (state: DailyState, onHunt: (speciesId: string) => void, onPractice: () => void) => void;
   startHud: (clue: string) => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
@@ -60,7 +60,7 @@ function dexRow(collection: string[]): string {
     const inner = found
       ? `<span class="dot" style="background:${hex(s.color)}"></span>`
       : '<span class="q">?</span>';
-    return `<div class="slot ${found ? 'found' : ''}" title="${found ? s.name : '???'}">${inner}</div>`;
+    return `<div class="slot ${found ? 'found' : ''}" title="${found ? `${s.name} (${s.rarity})` : '???'}">${inner}</div>`;
   }).join('');
 }
 
@@ -70,7 +70,8 @@ export function createUI(): UI {
   const journal = el('journal');
   const introSub = el('intro-sub');
   const introStreak = el('intro-streak');
-  const startBtn = el<HTMLButtonElement>('start-btn');
+  const introTargets = el('intro-targets');
+  const practiceBtn = el<HTMLButtonElement>('practice-btn');
   const clue = el('clue');
   const moves = el('moves');
   const timer = el('timer');
@@ -82,20 +83,39 @@ export function createUI(): UI {
   const show = (n: HTMLElement) => n.classList.remove('hidden');
 
   return {
-    showIntro(state, onStart, onPractice) {
+    showIntro(state, onHunt, onPractice) {
       hide(hud);
       hide(journal);
       show(intro);
-      introStreak.innerHTML = state.streak > 0 ? `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex` : '';
-      if (state.todayDone) {
-        introSub.textContent = "You've already found today's critter.";
-        startBtn.textContent = 'Practice hunt';
-        startBtn.onclick = () => onPractice();
-      } else {
-        introSub.textContent = 'Something is living in your desk.';
-        startBtn.textContent = 'Search the desk';
-        startBtn.onclick = () => onStart();
-      }
+      const doneCount = state.targets.filter((t) => t.done).length;
+      const allDone = doneCount === state.targets.length;
+      introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
+      introSub.textContent = allDone ? "You've caught all three today — come back tomorrow!" : 'Three desklings are hiding today. One of each rarity.';
+
+      introTargets.innerHTML = state.targets
+        .map((t) => {
+          const col = RARITY_HEX[t.rarity];
+          if (t.done) {
+            const sp = speciesById(t.speciesId);
+            return `<div class="card done" style="--rc:${col}">
+                <div class="card-tier">${t.rarity}</div>
+                <div class="card-name">${sp.name}</div>
+                <div class="card-state">✓ Caught${t.moves !== null ? ` · ${movesLabel(t.moves)}` : ''}</div>
+              </div>`;
+          }
+          return `<button class="card" data-id="${t.speciesId}" style="--rc:${col}">
+              <div class="card-tier">${t.rarity}</div>
+              <div class="card-clue">&ldquo;${t.clue}&rdquo;</div>
+              <div class="card-cta">Hunt →</div>
+            </button>`;
+        })
+        .join('');
+      introTargets.querySelectorAll<HTMLElement>('button.card').forEach((btn) => {
+        btn.onclick = () => onHunt(btn.dataset.id!);
+      });
+
+      practiceBtn.textContent = allDone ? 'Practice hunt' : 'Practice hunt (random)';
+      practiceBtn.onclick = () => onPractice();
     },
     startHud(clueText) {
       hide(intro);
@@ -129,10 +149,13 @@ export function createUI(): UI {
     showJournal(view, onAgain) {
       hide(hud);
       const sp = view.species;
+      const isCommon = sp.rarity === 'Common';
       const community = view.practice
         ? ''
-        : `<div class="community">You beat <b>${view.beatPct}%</b> of today's hunters · avg ${view.avgMoves} moves · ${view.playedCount.toLocaleString()} played</div>
-           <div class="streak-big">🔥 ${view.streak}-day streak</div>`;
+        : isCommon
+          ? `<div class="community">You beat <b>${view.beatPct}%</b> of today's hunters · avg ${view.avgMoves} moves · ${view.playedCount.toLocaleString()} played</div>
+             <div class="streak-big">🔥 ${view.streak}-day streak</div>`
+          : `<div class="community">A <b style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toLowerCase()}</b> catch — into the Dex it goes.</div>`;
       const rating = ratingFor(view.moves);
       const bestLine = view.practice
         ? ''
@@ -141,12 +164,12 @@ export function createUI(): UI {
           : view.best
             ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
             : '';
-      const shareText = `Desklings 🐛 — found today's ${sp.name} in ${movesLabel(view.moves)} (${fmt(view.ms)}) — ${rating}. Beat ${view.beatPct}% of hunters. ${view.streak}-day streak.`;
+      const brag = isCommon && !view.practice ? ` Beat ${view.beatPct}% of hunters.` : '';
+      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${movesLabel(view.moves)} (${fmt(view.ms)}) — ${rating}.${brag} ${view.streak}-day streak.`;
       const footer = view.practice
-        ? `<button id="again-btn">Hunt again</button>`
-        : `<p class="daily">A new deskling burrows into your desk each day.</p>
-           <button id="share-btn">Copy result</button>
-           <button id="again-btn" class="ghost">Practice hunt</button>`;
+        ? `<button id="again-btn">Back to the desk</button>`
+        : `<button id="share-btn">Copy result</button>
+           <button id="again-btn" class="ghost">Back to the desk</button>`;
 
       journal.innerHTML = `
         <div class="panel">

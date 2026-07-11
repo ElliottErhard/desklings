@@ -98,10 +98,26 @@ shoved, and can be knocked/dragged off the desk. Design:
 push can interpenetrate a bit (mass ratios / contact stiffness); drop-off sensitivity;
 grabbed-object velocity feel; papers-scatter.
 
+## Rarity trio (2026-07-11) — three critters/day
+The daily is now a **trio**: one **Common**, one **Rare**, one **Legendary**,
+picked per tier by `dailyTrio(day)` from a **9-species roster** (3 per tier;
+rarities are `Common | Rare | Legendary`). The intro shows 3 cards (one per tier,
+rarity-colored via `RARITY_HEX`); tap one to hunt it; each is huntable once/day.
+**Streak** advances only on the **Common** catch (the accessible anchor); the
+**leaderboard/percentile** is keyed to the Common hunt too. Rare/Legendary are
+bonus Dex chases (journal shows a rarity flourish, no leaderboard). **Difficulty
+ramps by tier** (`DIFF` in scene.ts): Common `scale .52/hint 28s`, Rare
+`.46/42s`, Legendary `.4/58s` — rarer = smaller + hints later. API: `DailyState`
+carries `targets: Target[]` + `commonBeatPct/commonPlayedCount`; `/api/solve`
+takes a `speciesId`, records per-species done (`done:{u}:{day}:{id}`), only the
+Common touches streak + `day:*` leaderboard. net.ts localStorage fallback mirrors
+this (per-day `done` map). New species (`sparkfly/aurora/nocturne`) have silhouette
+features in `addSpeciesFeatures`.
+
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
-everyone hunts the same **daily critter** (date-seeded); a one-line **clue** hints
-its hiding category ("dark/warm/paper/leafy"). You **drag objects aside and pull
+everyone hunts the same **daily trio** (date-seeded); a one-line **clue** hints
+each critter's hiding category ("dark/warm/paper/leafy"). You **drag objects aside and pull
 drawers open** to rummage — the critter is small and **hidden by real 3D
 occlusion** (no telegraph). You must **spot it and click it** to catch (forgiving
 tap target). Score = **fewest objects moved + time**. Then: streak, a collection

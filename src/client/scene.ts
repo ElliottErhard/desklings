@@ -6,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { PAL } from './palette';
-import { Category, clueFor, Species } from './critters';
+import { Category, clueFor, Rarity, Species } from './critters';
 import { sfx } from './audio';
 
 type Ease = (t: number) => number;
@@ -32,6 +32,12 @@ type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: numbe
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
+// Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
+const DIFF: Record<Rarity, { scale: number; hint: number }> = {
+  Common: { scale: 0.52, hint: 28 },
+  Rare: { scale: 0.46, hint: 42 },
+  Legendary: { scale: 0.4, hint: 58 },
+};
 // Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
 // fallen once, then let it rest on the floor.
 const FALL_Y = -0.8;
@@ -71,6 +77,8 @@ export class DeskGame {
   private critterAntennae: THREE.Group | null = null;
   private critterEyes: THREE.Mesh[] = [];
   private blinkT = 3;
+  private hintDelay = 35;
+  private critterBaseScale = 0.5;
   private readonly focus = new THREE.Vector3();
   private readonly focusCam = new THREE.Vector3();
   private readonly lookMix = new THREE.Vector3();
@@ -972,6 +980,38 @@ export class DeskGame {
       const flameI = this.mesh(new THREE.ConeGeometry(0.08, 0.24, 8), this.glow(0xffd98a, 1.2), false);
       flameI.position.set(0, 0.7, 0);
       g.add(flameI);
+    } else if (id === 'sparkfly') {
+      // Two little glass wings + a crackle of sparks off the antenna tips.
+      for (const wx of [-0.52, 0.52]) {
+        const wing = this.mesh(new THREE.CircleGeometry(0.24, 12), new THREE.MeshStandardMaterial({ color: 0xbfeeff, emissive: 0x6fd0e6, emissiveIntensity: 0.5, transparent: true, opacity: 0.55, roughness: 0.2, side: THREE.DoubleSide }), false);
+        wing.position.set(wx, 0.28, -0.1);
+        wing.rotation.y = wx > 0 ? -0.5 : 0.5;
+        wing.scale.y = 1.5;
+        g.add(wing);
+      }
+      const spark = this.mesh(new THREE.OctahedronGeometry(0.09), this.glow(0xd8fbff, 1.3), false);
+      spark.position.set(0, 0.86, 0);
+      g.add(spark);
+    } else if (id === 'aurora') {
+      // A glowing halo crown — legendary radiance.
+      const halo = this.mesh(new THREE.TorusGeometry(0.34, 0.05, 10, 24), this.glow(0x8affc8, 1.1), false);
+      halo.position.set(0, 0.5, 0);
+      halo.rotation.x = Math.PI / 2 - 0.35;
+      g.add(halo);
+      const gem = this.mesh(new THREE.OctahedronGeometry(0.13), this.glow(0xd8fff0, 0.9), false);
+      gem.position.set(0, 0.44, 0.34);
+      g.add(gem);
+    } else if (id === 'nocturne') {
+      // A pocket of midnight: darker body glow + a few borrowed stars orbiting.
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const star = this.mesh(new THREE.SphereGeometry(0.045, 8, 8), this.glow(0xd8d0ff, 1.4), false);
+        star.position.set(Math.cos(a) * 0.6, 0.4 + Math.sin(a * 1.7) * 0.2, Math.sin(a) * 0.5);
+        g.add(star);
+      }
+      const gem = this.mesh(new THREE.OctahedronGeometry(0.12), this.glow(0x9a86e0, 0.9), false);
+      gem.position.set(0, 0.42, 0.34);
+      g.add(gem);
     }
   }
 
@@ -1004,9 +1044,12 @@ export class DeskGame {
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
+    const diff = DIFF[species.rarity];
+    this.critterBaseScale = diff.scale;
+    this.hintDelay = diff.hint;
     this.critter.removeFromParent();
     this.critter = this.buildCritter(species.color, species.shade, species.id);
-    this.critter.scale.setScalar(0.5);
+    this.critter.scale.setScalar(this.critterBaseScale);
     this.critter.visible = true;
     this.scene.add(this.critter);
 
@@ -1093,7 +1136,9 @@ export class DeskGame {
     // Reset idle squash so the celebration tweens own the pose.
     if (this.critterBody) this.critterBody.scale.set(1, 1, 1);
     this.confetti(this.worldPos, [this.species.color, this.species.shade, 0xffcf6b, 0xf3ecd8]);
-    this.tweens.push({ target: this.critter.scale, fromX: 0.5, fromY: 0.5, fromZ: 0.5, toX: 0.85, toY: 0.85, toZ: 0.85, t: 0, dur: 0.35, ease: easeOutBack });
+    const s0 = this.critterBaseScale;
+    const s1 = s0 + 0.35;
+    this.tweens.push({ target: this.critter.scale, fromX: s0, fromY: s0, fromZ: s0, toX: s1, toY: s1, toZ: s1, t: 0, dur: 0.35, ease: easeOutBack });
     // Happy hop: up, then settle.
     const py = this.critter.position.y;
     const px = this.critter.position.x;
@@ -1188,7 +1233,7 @@ export class DeskGame {
   }
 
   private maybeHint(): void {
-    if (this.hintMark || this.elapsed < 35) return;
+    if (this.hintMark || this.elapsed < this.hintDelay) return;
     this.critter.getWorldPosition(this.worldPos);
     const m = this.mesh(new THREE.SphereGeometry(0.14, 10, 10), this.glow(0xffcf6b, 1.2), false);
     m.position.set(this.worldPos.x, this.worldPos.y + 2.4, this.worldPos.z);

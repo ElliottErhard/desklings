@@ -2,6 +2,7 @@ import { DeskGame } from './scene';
 import { createUI, JournalView } from './ui';
 import { fetchState, submitSolve } from './net';
 import { clueFor, pickRandomSpecies, speciesById, Species } from './critters';
+import { DailyState } from '../shared/api';
 import { sfx } from './audio';
 
 const BEST_KEY = 'desklings-best';
@@ -38,9 +39,9 @@ async function main(): Promise<void> {
 
   const ui = createUI();
   const game = new DeskGame(container);
-  const state = await fetchState();
-  let collection = state.collection;
+  const state: DailyState = await fetchState();
   let practice = false;
+  let current: Species = speciesById(state.targets[0]!.speciesId);
 
   game.onTick = (ms) => ui.setTimer(ms);
   game.onMoves = (n) => {
@@ -69,50 +70,65 @@ async function main(): Promise<void> {
     }
     if (!coached) ui.showCoach();
   };
-  const beginDaily = () => {
+
+  // Hunt one of the day's three targets.
+  const onHunt = (speciesId: string) => {
     practice = false;
-    ui.startHud(state.clue);
-    game.start(speciesById(state.speciesId));
+    current = speciesById(speciesId);
+    const target = state.targets.find((t) => t.speciesId === speciesId);
+    ui.startHud(target ? target.clue : clueFor(current));
+    game.start(current);
     maybeCoach();
   };
   const beginPractice = () => {
     practice = true;
-    const sp = pickRandomSpecies();
-    ui.startHud(clueFor(sp));
-    game.start(sp);
+    current = pickRandomSpecies();
+    ui.startHud(clueFor(current));
+    game.start(current);
     maybeCoach();
   };
+  const backToDesk = () => ui.showIntro(state, onHunt, beginPractice);
 
   async function handleCaught(sp: Species, moves: number, ms: number): Promise<void> {
     if (practice) {
-      show({ species: sp, moves, ms, practice: true, collection, streak: 0, beatPct: 0, avgMoves: 0, playedCount: 0, best: null, newBest: false });
+      ui.showJournal({ species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, beatPct: 0, avgMoves: 0, playedCount: 0, best: null, newBest: false }, backToDesk);
       return;
     }
     const prev = loadBest();
     const newBest = !prev || moves < prev.moves || (moves === prev.moves && ms < prev.ms);
     if (newBest) saveBest({ moves, ms });
     const result = await submitSolve({ moves, timeMs: ms, speciesId: sp.id });
-    collection = result.collection;
-    show({
+
+    // Fold the result back into the shared daily state so the intro reflects it.
+    state.collection = result.collection;
+    state.streak = result.streak;
+    const target = state.targets.find((t) => t.speciesId === sp.id);
+    if (target) {
+      target.done = true;
+      target.moves = moves;
+    }
+    if (sp.rarity === 'Common') {
+      state.commonBeatPct = result.beatPct;
+      state.commonPlayedCount = result.playedCount;
+    }
+
+    const view: JournalView = {
       species: sp,
       moves,
       ms,
       practice: false,
-      collection,
+      collection: state.collection,
       streak: result.streak,
       beatPct: result.beatPct,
       avgMoves: result.avgMoves,
       playedCount: result.playedCount,
       best: newBest ? { moves, ms } : prev,
       newBest,
-    });
+    };
+    ui.showJournal(view, backToDesk);
   }
 
-  function show(view: JournalView): void {
-    ui.showJournal(view, beginPractice);
-  }
-
-  ui.showIntro(state, beginDaily, beginPractice);
+  ui.showIntro(state, onHunt, beginPractice);
 
   // Local playtesting hook: game.html?debug exposes the instances.
   if (new URLSearchParams(location.search).has('debug')) {

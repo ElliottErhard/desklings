@@ -1,8 +1,11 @@
 // Shared between client and server so the "daily critter" is identical for
 // everyone on a given day and the server can validate the collection.
 
-export type Rarity = 'Common' | 'Uncommon' | 'Rare';
+export type Rarity = 'Common' | 'Rare' | 'Legendary';
 export type Category = 'dark' | 'warm' | 'paper' | 'green' | 'tech';
+
+// The three tiers, in display order.
+export const TIERS: Rarity[] = ['Common', 'Rare', 'Legendary'];
 
 export type Species = {
   id: string;
@@ -16,18 +19,24 @@ export type Species = {
 };
 
 export const SPECIES: Species[] = [
+  // Common — the accessible daily anchor.
   { id: 'dustling', name: 'Dustling', rarity: 'Common', color: 0xbcae97, shade: 0x968970, weight: 30, likes: 'paper', blurb: 'A shy ball of desk fluff. Sneezes glitter.' },
   { id: 'clipling', name: 'Clipling', rarity: 'Common', color: 0x9fb0bd, shade: 0x788894, weight: 30, likes: 'dark', blurb: 'Woven from tangled paperclips. Always a little cold.' },
-  { id: 'crumbz', name: 'Crumbz', rarity: 'Uncommon', color: 0xd0954f, shade: 0xa5723a, weight: 20, likes: 'warm', blurb: 'Lives off forgotten snacks. Insufferably smug.' },
-  { id: 'inkwisp', name: 'Inkwisp', rarity: 'Uncommon', color: 0x6f7bd6, shade: 0x515bb0, weight: 12, likes: 'tech', blurb: 'A spilled thought that learned how to run.' },
-  { id: 'glimmer', name: 'Glimmer', rarity: 'Rare', color: 0x54d3c2, shade: 0x2fa091, weight: 5, likes: 'green', blurb: 'Hums faintly. Your lost things gather where it sleeps.' },
-  { id: 'ember', name: 'Ember', rarity: 'Rare', color: 0xff9a52, shade: 0xe06f2f, weight: 3, likes: 'warm', blurb: 'Warm to the touch. Naps in the steam off your coffee.' },
+  { id: 'crumbz', name: 'Crumbz', rarity: 'Common', color: 0xd0954f, shade: 0xa5723a, weight: 25, likes: 'warm', blurb: 'Lives off forgotten snacks. Insufferably smug.' },
+  // Rare — a tougher bonus chase.
+  { id: 'inkwisp', name: 'Inkwisp', rarity: 'Rare', color: 0x6f7bd6, shade: 0x515bb0, weight: 15, likes: 'tech', blurb: 'A spilled thought that learned how to run.' },
+  { id: 'glimmer', name: 'Glimmer', rarity: 'Rare', color: 0x54d3c2, shade: 0x2fa091, weight: 12, likes: 'green', blurb: 'Hums faintly. Your lost things gather where it sleeps.' },
+  { id: 'sparkfly', name: 'Sparkfly', rarity: 'Rare', color: 0x5ad0e0, shade: 0x2f9fb0, weight: 12, likes: 'tech', blurb: 'A loose spark that never found its wire.' },
+  // Legendary — small, well-hidden, hints latest.
+  { id: 'ember', name: 'Ember', rarity: 'Legendary', color: 0xff9a52, shade: 0xe06f2f, weight: 5, likes: 'warm', blurb: 'Warm to the touch. Naps in the steam off your coffee.' },
+  { id: 'aurora', name: 'Aurora', rarity: 'Legendary', color: 0x8affc8, shade: 0x3fd0a0, weight: 4, likes: 'green', blurb: 'Sheds a soft light. Only the patient ever meet it.' },
+  { id: 'nocturne', name: 'Nocturne', rarity: 'Legendary', color: 0x9a86e0, shade: 0x6a56b0, weight: 4, likes: 'dark', blurb: 'A pocket of midnight. Blinks with borrowed stars.' },
 ];
 
 export const RARITY_HEX: Record<Rarity, string> = {
   Common: '#b9ad97',
-  Uncommon: '#7fd0a0',
-  Rare: '#ffcf6b',
+  Rare: '#6fc0ff',
+  Legendary: '#ffb44a',
 };
 
 export const CLUE: Record<Category, string> = {
@@ -71,14 +80,21 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-// The one critter everyone hunts on a given day.
-export function dailySpecies(day: string): Species {
-  const rng = mulberry32(hashStr(`deskling:${day}`));
-  const total = SPECIES.reduce((sum, s) => sum + s.weight, 0);
+// Pick one species of a given tier, weighted, seeded per day+tier so every
+// player gets the same trio on the same day.
+function pickTier(day: string, tier: Rarity): Species {
+  const pool = SPECIES.filter((s) => s.rarity === tier);
+  const rng = mulberry32(hashStr(`deskling:${day}:${tier}`));
+  const total = pool.reduce((sum, s) => sum + s.weight, 0);
   let roll = rng() * total;
-  for (const s of SPECIES) {
+  for (const s of pool) {
     roll -= s.weight;
     if (roll <= 0) return s;
   }
-  return SPECIES[0]!;
+  return pool[0]!;
+}
+
+// The three critters everyone hunts on a given day — one per tier.
+export function dailyTrio(day: string): Species[] {
+  return TIERS.map((t) => pickTier(day, t));
 }

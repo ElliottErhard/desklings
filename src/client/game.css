@@ -75,6 +75,76 @@ body {
   margin-top: 4px;
 }
 
+/* Intro target cards — one per rarity tier. */
+#intro-targets {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 660px;
+  margin: 6px 0;
+}
+
+.card {
+  width: 200px;
+  min-height: 128px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 14px;
+  border-radius: 16px;
+  border: 2px solid var(--rc, #4a4358);
+  background: rgba(26, 22, 34, 0.72);
+  color: #f3ecd8;
+  font-family: inherit;
+  text-align: center;
+  transition: transform 0.14s ease, background 0.2s ease;
+}
+
+button.card {
+  cursor: pointer;
+}
+
+button.card:hover {
+  transform: translateY(-3px) scale(1.02);
+  background: rgba(46, 40, 58, 0.9);
+}
+
+.card.done {
+  opacity: 0.68;
+}
+
+.card-tier {
+  font-size: 0.72rem;
+  letter-spacing: 2px;
+  font-weight: bold;
+  text-transform: uppercase;
+  color: var(--rc, #b9ad97);
+}
+
+.card-clue {
+  font-style: italic;
+  font-size: 0.92rem;
+  color: #e6ddc8;
+}
+
+.card-cta {
+  font-weight: bold;
+  color: var(--rc, #ffcf6b);
+}
+
+.card-name {
+  font-family: Georgia, serif;
+  font-size: 1.2rem;
+}
+
+.card-state {
+  font-size: 0.85rem;
+  color: #7fd0a0;
+}
+
 button {
   pointer-events: auto;
   background: #ffcf6b;
