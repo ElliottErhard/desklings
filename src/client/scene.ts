@@ -1138,9 +1138,12 @@ export class DeskGame {
   // ---- loop --------------------------------------------------------------
 
   update(dt: number): void {
-    // Chase the drag target at a bounded speed (frame-rate independent):
-    // neighbours get pushed no faster than maxSpeed, which keeps the solver
-    // from tunnelling/interpenetrating on fast flicks.
+    // Chase the drag target at a bounded speed (frame-rate independent). The
+    // held body is KINEMATIC, so we teleport it straight to the target and keep
+    // its velocity ZERO — otherwise world.step would integrate the velocity on
+    // top of the teleport and overshoot every frame, which reads as the object
+    // shaking in your hand. Neighbours are still shoved by contact resolution;
+    // the bounded step keeps that push gentle (no tunnelling on fast flicks).
     if (this.grabbed && dt > 0) {
       const b = this.grabbed.body;
       const dx = this.dragTX - b.position.x;
@@ -1148,10 +1151,9 @@ export class DeskGame {
       const dist = Math.hypot(dx, dz);
       const maxD = 15 * dt;
       const s = dist > maxD ? maxD / dist : 1;
-      const nx = b.position.x + dx * s;
-      const nz = b.position.z + dz * s;
-      b.velocity.set((nx - b.position.x) / dt, 0, (nz - b.position.z) / dt);
-      b.position.set(nx, DESK_TOP, nz);
+      b.position.set(b.position.x + dx * s, DESK_TOP, b.position.z + dz * s);
+      b.velocity.setZero();
+      b.angularVelocity.setZero();
     }
 
     this.world.step(1 / 60, dt, 3);
