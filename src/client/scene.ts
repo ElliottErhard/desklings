@@ -28,10 +28,13 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeZ: number; canHide: boolean; category: Category };
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean };
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
+// Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
+// fallen once, then let it rest on the floor.
+const FALL_Y = -0.8;
 
 // A fixed-camera 3D workstation with light rigid-body physics (cannon-es): props
 // collide (no clipping) and can be shoved and knocked off the desk (costing a
@@ -123,6 +126,12 @@ export class DeskGame {
     const desk = new CANNON.Body({ type: CANNON.Body.STATIC });
     desk.addShape(new CANNON.Box(new CANNON.Vec3(8, 0.25, 3.6)));
     this.world.addBody(desk);
+    // Physics floor at the visual floor height (y=-3.7): props knocked off the
+    // desk fall here and stay down instead of dropping into the void.
+    const floor = new CANNON.Body({ type: CANNON.Body.STATIC });
+    floor.addShape(new CANNON.Box(new CANNON.Vec3(30, 0.5, 22)));
+    floor.position.set(0, -4.2, 0);
+    this.world.addBody(floor);
     // Edge lips: low enough that a firm shove can still skitter a prop off the
     // desk (costing a life), high enough that ordinary rummaging keeps things
     // on it. The back edge stays tall so nothing vanishes behind the desk.
@@ -454,7 +463,9 @@ export class DeskGame {
     });
     this.world.addBody(body);
     group.userData = { kind, category };
-    const prop: Prop = { group, body, homeX: x, homeZ: z, canHide, category };
+    // Capture the placement rotation NOW — group.rotation.y later reflects
+    // whatever the physics tumbled it to, so we can't read "home" back off it.
+    const prop: Prop = { group, body, homeX: x, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
   }
@@ -982,14 +993,16 @@ export class DeskGame {
     this.clearHint();
     this.drawScreen(clueFor(species));
 
-    // Reset every prop to its home resting pose.
+    // Reset every prop to its home resting pose + orientation (from the stored
+    // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
+      p.fallen = false;
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
       p.body.angularVelocity.setZero();
       p.body.position.set(p.homeX, DESK_TOP, p.homeZ);
-      p.body.quaternion.setFromEuler(0, p.group.rotation.y, 0);
+      p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
     this.critter.removeFromParent();
@@ -1096,14 +1109,9 @@ export class DeskGame {
   }
 
   private loseLife(prop: Prop): void {
-    // Respawn the fallen prop.
+    // The prop is left where it fell — it stays down on the floor, not
+    // respawned. Losing it off the desk just costs a life.
     if (this.grabbed === prop) this.grabbed = null;
-    prop.body.type = CANNON.Body.DYNAMIC;
-    prop.body.velocity.setZero();
-    prop.body.angularVelocity.setZero();
-    prop.body.position.set(prop.homeX, DESK_TOP + 0.3, prop.homeZ);
-    prop.body.quaternion.setFromEuler(0, prop.group.rotation.y, 0);
-    prop.body.wakeUp();
 
     this.lives -= 1;
     this.onLives(this.lives);
@@ -1225,7 +1233,11 @@ export class DeskGame {
       const b = p.body;
       p.group.position.set(b.position.x, b.position.y, b.position.z);
       p.group.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
-      if (b.position.y < -1 && this.state === 'searching') this.loseLife(p);
+      // Count a fall once — the prop then rests on the floor (stays down).
+      if (!p.fallen && b.position.y < FALL_Y && this.state === 'searching') {
+        p.fallen = true;
+        this.loseLife(p);
+      }
     }
 
     for (let i = this.tweens.length - 1; i >= 0; i--) {

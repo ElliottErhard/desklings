@@ -79,8 +79,13 @@ shoved, and can be knocked/dragged off the desk. Design:
 - **Grab = kinematic**: on grab the body becomes KINEMATIC and is slid on the desk
   plane at y=`DESK_TOP` (pushes dynamic neighbours); on release → DYNAMIC (settles).
   Drag is clamped to just past the desk edges so you *can* drop things off.
-- **Lives**: `START_LIVES=3` (hearts HUD). A body falling below y<-1 → `loseLife()`
-  (respawn it + −1 heart); 0 hearts → "It slipped away", soft-reset the hunt.
+- **Lives / fallen props**: `START_LIVES=3` (hearts HUD). A prop dropping below
+  `FALL_Y=-0.8` is counted **once** (`prop.fallen` guard) → −1 heart, and then
+  **stays where it fell** — a static physics floor at y=-3.7 catches it (no
+  respawn). 0 hearts → "It slipped away", soft-reset the hunt (`start()` restores
+  every prop). Each `Prop` stores `homeRotY` (its placement yaw, captured at
+  `register()` time) so `start()` resets orientation from that, NOT from the
+  tumbled `group.rotation.y`.
 - Critter is **NOT** a physics body — still a non-physics occluder that stays put;
   rummaging the physics props exposes it, then click to catch (raycast).
 - **Monitor collider is narrowed** to its base footprint (`hx:1.2`) so the wide screen
