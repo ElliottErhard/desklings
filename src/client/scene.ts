@@ -454,71 +454,92 @@ export class DeskGame {
     this.screenTex.needsUpdate = true;
   }
 
-  // A little desk caddy with two pull-out drawers. Not a physics body — the
-  // shell stays put and the drawers slide (kinematic). The critter can hide in a
-  // drawer: the shell + front panel occlude it until you pull it open.
-  private buildDrawerUnit(x: number, z: number, ry: number): void {
-    const unit = new THREE.Group();
-    unit.position.set(x, DESK_TOP, z);
-    unit.rotation.y = ry;
-    const W = 1.7;
-    const H = 1.3;
-    const D = 1.3;
-    const shellMat = this.wood(0x6d4c2e);
-    const back = this.rbox(W, H, 0.1, shellMat, 0.03);
-    back.position.set(0, H / 2, -D / 2);
-    unit.add(back);
+  // A real drawer built into the desk's front apron: closed, it tucks under the
+  // desktop (which occludes it); pull it toward you and it slides out past the
+  // front edge to reveal its junk-drawer clutter — and maybe the critter nestled
+  // among it. Kinematic (slides via a tween), not a physics body.
+  private buildDeskDrawer(x: number): void {
+    const d = new THREE.Group();
+    const W = 3.0;
+    const Hd = 0.52;
+    const De = 2.1;
+    const closedZ = 3.5;
+    d.position.set(x, -0.52, closedZ);
+    d.userData = { kind: 'drawer' };
+    const body = this.wood(0x3a281b);
+    // Front panel (matches the desk apron) + a metal pull handle.
+    const front = this.rbox(W, Hd, 0.14, this.wood(PAL.deskEdge), 0.05);
+    front.position.set(0, 0, 0.07);
+    d.add(front);
+    const handle = this.rbox(1.2, 0.1, 0.1, this.metal(0x8a7048), 0.04);
+    handle.position.set(0, 0, 0.18);
+    d.add(handle);
+    // Tray: floor + low walls, extending back under the desktop.
+    const floor = this.rbox(W - 0.2, 0.06, De, body, 0.02);
+    floor.position.set(0, -Hd / 2 + 0.06, -De / 2 - 0.02);
+    d.add(floor);
     for (const sx of [-1, 1]) {
-      const side = this.rbox(0.1, H, D, shellMat, 0.03);
-      side.position.set(sx * (W / 2 - 0.05), H / 2, 0);
-      unit.add(side);
+      const wall = this.rbox(0.06, Hd * 0.7, De, body, 0.02);
+      wall.position.set(sx * (W / 2 - 0.08), -Hd * 0.1, -De / 2 - 0.02);
+      d.add(wall);
     }
-    const top = this.rbox(W + 0.06, 0.14, D + 0.12, this.wood(0x7a5636), 0.04);
-    top.position.set(0, H, 0.03);
-    unit.add(top);
-    const bottom = this.rbox(W, 0.1, D, shellMat, 0.03);
-    bottom.position.set(0, 0.05, 0);
-    unit.add(bottom);
-    this.scene.add(unit);
-    this.drawerRoots.push(unit);
-
-    const dh = 0.5;
-    const trayD = D - 0.36;
-    // Only the bottom drawer fits the critter fully under the shell; the top one
-    // is an openable decoy that adds search effort.
-    [0.36, 0.9].forEach((dy, i) => {
-      const d = new THREE.Group();
-      const closedZ = D / 2 - 0.3;
-      d.position.set(0, dy, closedZ);
-      d.userData = { kind: 'drawer' };
-      const front = this.rbox(W - 0.18, dh, 0.1, this.wood(0x835a34), 0.03);
-      d.add(front);
-      const knob = this.cyl(0.07, 0.07, 0.12, this.metal(0x9aa0a8), 10);
-      knob.rotation.x = Math.PI / 2;
-      knob.position.set(0, 0, 0.12);
-      d.add(knob);
-      const trayFloor = this.rbox(W - 0.22, 0.06, trayD, shellMat, 0.02);
-      trayFloor.position.set(0, -dh / 2 + 0.05, -trayD / 2 - 0.08);
-      d.add(trayFloor);
-      for (const sx of [-1, 1]) {
-        const tw = this.rbox(0.06, dh * 0.66, trayD, shellMat, 0.02);
-        tw.position.set(sx * (W / 2 - 0.14), -dh * 0.12, -trayD / 2 - 0.08);
-        d.add(tw);
-      }
-      const trayBack = this.rbox(W - 0.22, dh * 0.66, 0.06, shellMat, 0.02);
-      trayBack.position.set(0, -dh * 0.12, -trayD - 0.08);
-      d.add(trayBack);
-      unit.add(d);
-      this.drawers.push({
-        group: d,
-        open: false,
-        counted: false,
-        closedZ,
-        openZ: closedZ + 1.2,
-        hides: i === 0,
-        cavity: new THREE.Vector3(0, 0.04, -trayD * 0.5),
-      });
+    const backW = this.rbox(W - 0.2, Hd * 0.7, 0.06, body, 0.02);
+    backW.position.set(0, -Hd * 0.1, -De - 0.02);
+    d.add(backW);
+    this.addDrawerItems(d);
+    this.scene.add(d);
+    this.drawerRoots.push(d);
+    this.drawers.push({
+      group: d,
+      open: false,
+      counted: false,
+      closedZ,
+      openZ: closedZ + 1.6,
+      hides: true,
+      cavity: new THREE.Vector3(0.72, -Hd * 0.1 + 0.18, -De * 0.55),
     });
+  }
+
+  // Junk-drawer clutter — visual only, children of the drawer so they slide with
+  // it. The critter hides in a gap among these.
+  private addDrawerItems(d: THREE.Group): void {
+    const y = -0.12;
+    // A couple of pens/pencils lying along the drawer.
+    PAL.pen.slice(0, 2).forEach((c, i) => {
+      const pen = this.cyl(0.05, 0.05, 1.3, this.plastic(c), 8);
+      pen.rotation.z = Math.PI / 2;
+      pen.rotation.y = 0.2 - i * 0.5;
+      pen.position.set(-0.5 + i * 0.2, y, -0.9 - i * 0.3);
+      d.add(pen);
+    });
+    // Pink eraser.
+    const eraser = this.rbox(0.34, 0.16, 0.2, this.matte(0xe58ba0), 0.04);
+    eraser.position.set(-0.9, y, -1.5);
+    eraser.rotation.y = 0.3;
+    d.add(eraser);
+    // A little coil of paperclips (a few tiny torii).
+    for (let i = 0; i < 3; i++) {
+      const clip = this.mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 12), this.metal(0xb9c2cc));
+      clip.position.set(-1.0 + i * 0.12, y - 0.05, -0.6 + i * 0.06);
+      clip.rotation.set(1.3, i, 0);
+      d.add(clip);
+    }
+    // A battery.
+    const batt = this.cyl(0.11, 0.11, 0.5, this.plastic(0x2f7a4a), 14);
+    batt.rotation.z = Math.PI / 2;
+    batt.position.set(0.9, y, -1.6);
+    batt.rotation.y = 0.5;
+    d.add(batt);
+    const tip = this.cyl(0.05, 0.05, 0.06, this.metal(0x9aa0a8), 10);
+    tip.rotation.z = Math.PI / 2;
+    tip.position.set(1.16, y, -1.6);
+    d.add(tip);
+    // Two coins.
+    for (const [cx, cz] of [[1.1, -0.7], [1.25, -0.85]] as const) {
+      const coin = this.cyl(0.15, 0.15, 0.04, this.metal(0xcaa14a), 18);
+      coin.position.set(cx, y - 0.06, cz);
+      d.add(coin);
+    }
   }
 
   // Create a dynamic body for a prop and wire it to its visual group. baseY lets
@@ -555,6 +576,8 @@ export class DeskGame {
     const top = this.rbox(16, 0.5, 7.2, this.wood(PAL.deskTop), 0.14);
     top.castShadow = false;
     this.scene.add(top);
+    // The desktop occludes a closed desk drawer tucked under it (raycast target).
+    this.drawerRoots.push(top);
     const edge = this.rbox(16, 0.2, 7.3, this.wood(PAL.deskEdge), 0.1);
     edge.position.y = -0.22;
     edge.castShadow = false;
@@ -604,8 +627,8 @@ export class DeskGame {
     place(this.buildPlant(), 5.0, -2.55, 'green', true);
     place(this.buildCactus(), 6.5, 1.5, 'green', true);
 
-    // A pull-out drawer caddy on the front-left of the desk — extra hiding spots.
-    this.buildDrawerUnit(-6.0, 0.9, 0.12);
+    // A real pull-out drawer in the desk's front-right apron — extra hiding spot.
+    this.buildDeskDrawer(3.9);
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
     this.critter.visible = false;

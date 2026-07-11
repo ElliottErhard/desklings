@@ -114,20 +114,22 @@ Common touches streak + `day:*` leaderboard. net.ts localStorage fallback mirror
 this (per-day `done` map). New species (`sparkfly/aurora/nocturne`) have silhouette
 features in `addSpeciesFeatures`.
 
-## Drawers (2026-07-11) — kinematic pull-out hiding spots
-A **desk caddy** (`buildDrawerUnit`, front-left of the desk) with two pull-out
-drawers. NOT physics bodies (that's why the original drawers were removed) — the
-shell is fixed set-dressing and the drawer groups **slide** via the tween system.
-Clicking a drawer front (raycast `userData.kind==='drawer'` → `toggleDrawer`)
-slides it open/closed; first open counts a **move**. The critter can hide **inside
-the bottom drawer** (`hides:true`; the top drawer is an openable decoy — the
-critter pokes above the shell if placed there). Occlusion works because the whole
-unit is added to the raycast targets (`drawerRoots`), so the shell + closed front
-panel block the critter until you pull the drawer out. Hiding a critter parents it
-to the drawer group at `cavity` (slides out with the drawer); `start()` resets all
-drawers closed and `critter.removeFromParent()` unparents on the next hunt. Drawers
-are category `'dark'` (fits the "somewhere dark and shut away" clue). Verified:
-closed → ray hits drawer/shell (critter hidden); open → ray hits critter (catchable).
+## Desk drawer (2026-07-11) — kinematic pull-out hiding spot
+A real drawer built into the desk's **front-right apron** (`buildDeskDrawer(3.9)`),
+NOT a physics body (that's why the original drawers were removed) — it **slides**
+via the tween system. Closed, it tucks under the desktop; open, it pulls forward
+(+z) past the front edge to reveal **junk-drawer clutter** (`addDrawerItems`: pens,
+eraser, paperclips, battery, coins — visual children that slide with it) and,
+sometimes, the critter nestled among them (`cavity`). Clicking it (raycast
+`userData.kind==='drawer'` on the group → `toggleDrawer`) slides it open/closed;
+first open counts a **move**. **Occlusion trick:** the closed drawer sits *under*
+the desktop, so the **desk top mesh is added to `drawerRoots`** (raycast targets) —
+it blocks the closed critter; pulling the drawer forward past the front edge
+(z>3.6) moves the critter clear of the desktop → visible + catchable. Hiding
+parents the critter to the drawer group (`hides:true`, category `'dark'`);
+`start()` resets it closed and `critter.removeFromParent()` unparents next hunt.
+Verified: closed → ray hits desk/occluded (hidden); open → ray hits critter
+(catchable), pulled to z≈3.94.
 
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
