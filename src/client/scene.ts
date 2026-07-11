@@ -29,6 +29,7 @@ type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
 type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean };
+type Drawer = { group: THREE.Group; open: boolean; counted: boolean; closedZ: number; openZ: number; cavity: THREE.Vector3; hides: boolean };
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
@@ -66,6 +67,10 @@ export class DeskGame {
 
   private readonly world = new CANNON.World({ gravity: new CANNON.Vec3(0, -13, 0) });
   private props: Prop[] = [];
+  // Drawers are kinematic sliding containers (not physics bodies): pull one open
+  // to reveal a hiding cavity. The unit's shell occludes closed drawers.
+  private drawers: Drawer[] = [];
+  private drawerRoots: THREE.Object3D[] = [];
   private grabbed: Prop | null = null;
   private grabOffX = 0;
   private grabOffZ = 0;
@@ -449,6 +454,73 @@ export class DeskGame {
     this.screenTex.needsUpdate = true;
   }
 
+  // A little desk caddy with two pull-out drawers. Not a physics body — the
+  // shell stays put and the drawers slide (kinematic). The critter can hide in a
+  // drawer: the shell + front panel occlude it until you pull it open.
+  private buildDrawerUnit(x: number, z: number, ry: number): void {
+    const unit = new THREE.Group();
+    unit.position.set(x, DESK_TOP, z);
+    unit.rotation.y = ry;
+    const W = 1.7;
+    const H = 1.3;
+    const D = 1.3;
+    const shellMat = this.wood(0x6d4c2e);
+    const back = this.rbox(W, H, 0.1, shellMat, 0.03);
+    back.position.set(0, H / 2, -D / 2);
+    unit.add(back);
+    for (const sx of [-1, 1]) {
+      const side = this.rbox(0.1, H, D, shellMat, 0.03);
+      side.position.set(sx * (W / 2 - 0.05), H / 2, 0);
+      unit.add(side);
+    }
+    const top = this.rbox(W + 0.06, 0.14, D + 0.12, this.wood(0x7a5636), 0.04);
+    top.position.set(0, H, 0.03);
+    unit.add(top);
+    const bottom = this.rbox(W, 0.1, D, shellMat, 0.03);
+    bottom.position.set(0, 0.05, 0);
+    unit.add(bottom);
+    this.scene.add(unit);
+    this.drawerRoots.push(unit);
+
+    const dh = 0.5;
+    const trayD = D - 0.36;
+    // Only the bottom drawer fits the critter fully under the shell; the top one
+    // is an openable decoy that adds search effort.
+    [0.36, 0.9].forEach((dy, i) => {
+      const d = new THREE.Group();
+      const closedZ = D / 2 - 0.3;
+      d.position.set(0, dy, closedZ);
+      d.userData = { kind: 'drawer' };
+      const front = this.rbox(W - 0.18, dh, 0.1, this.wood(0x835a34), 0.03);
+      d.add(front);
+      const knob = this.cyl(0.07, 0.07, 0.12, this.metal(0x9aa0a8), 10);
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(0, 0, 0.12);
+      d.add(knob);
+      const trayFloor = this.rbox(W - 0.22, 0.06, trayD, shellMat, 0.02);
+      trayFloor.position.set(0, -dh / 2 + 0.05, -trayD / 2 - 0.08);
+      d.add(trayFloor);
+      for (const sx of [-1, 1]) {
+        const tw = this.rbox(0.06, dh * 0.66, trayD, shellMat, 0.02);
+        tw.position.set(sx * (W / 2 - 0.14), -dh * 0.12, -trayD / 2 - 0.08);
+        d.add(tw);
+      }
+      const trayBack = this.rbox(W - 0.22, dh * 0.66, 0.06, shellMat, 0.02);
+      trayBack.position.set(0, -dh * 0.12, -trayD - 0.08);
+      d.add(trayBack);
+      unit.add(d);
+      this.drawers.push({
+        group: d,
+        open: false,
+        counted: false,
+        closedZ,
+        openZ: closedZ + 1.2,
+        hides: i === 0,
+        cavity: new THREE.Vector3(0, 0.04, -trayD * 0.5),
+      });
+    });
+  }
+
   // Create a dynamic body for a prop and wire it to its visual group. baseY lets
   // a prop start (and reset) above the desk — used for stacked props like books.
   private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): void {
@@ -531,6 +603,9 @@ export class DeskGame {
     place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
     place(this.buildPlant(), 5.0, -2.55, 'green', true);
     place(this.buildCactus(), 6.5, 1.5, 'green', true);
+
+    // A pull-out drawer caddy on the front-left of the desk — extra hiding spots.
+    this.buildDrawerUnit(-6.0, 0.9, 0.12);
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
     this.critter.visible = false;
@@ -1044,6 +1119,13 @@ export class DeskGame {
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
+    // Reset every drawer closed.
+    for (const d of this.drawers) {
+      d.open = false;
+      d.counted = false;
+      d.group.position.z = d.closedZ;
+    }
+
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
     this.hintDelay = diff.hint;
@@ -1053,25 +1135,50 @@ export class DeskGame {
     this.critter.visible = true;
     this.scene.add(this.critter);
 
-    const hideable = this.props.filter((p) => p.canHide);
-    const liked = hideable.filter((p) => p.category === species.likes);
-    const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
-    const spot = pool[Math.floor(Math.random() * pool.length)]!;
-    this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
+    // Candidate hiding spots: tall props (hide behind) + drawers (hide inside,
+    // category 'dark' — fits the "somewhere dark and shut away" clue). Weighted
+    // 70% toward the clue's category when possible.
+    type Spot = { category: Category; apply: () => void };
+    const spots: Spot[] = [];
+    for (const p of this.props) {
+      if (!p.canHide) continue;
+      spots.push({
+        category: p.category,
+        apply: () => this.critter.position.set(p.homeX + (Math.random() - 0.5) * 0.4, 0.38, p.homeZ - 0.62),
+      });
+    }
+    for (const d of this.drawers) {
+      if (!d.hides) continue;
+      spots.push({
+        category: 'dark',
+        apply: () => {
+          d.group.add(this.critter);
+          this.critter.position.copy(d.cavity);
+        },
+      });
+    }
+    const liked = spots.filter((s) => s.category === species.likes);
+    const pool = liked.length && Math.random() < 0.7 ? liked : spots;
+    pool[Math.floor(Math.random() * pool.length)]!.apply();
   }
 
   private onDown(e: PointerEvent): void {
     if (this.state !== 'searching') return;
     this.setPointer(e);
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const targets = this.props.map((p) => p.group);
-    targets.push(this.critter);
+    const targets: THREE.Object3D[] = this.props.map((p) => p.group);
+    targets.push(this.critter, ...this.drawerRoots);
     const hit = this.raycaster.intersectObjects(targets, true)[0];
     if (!hit) return;
     const owner = this.ownerOf(hit.object);
     if (!owner) return;
     if (owner.userData.kind === 'critter') {
       this.doCatch();
+      return;
+    }
+    if (owner.userData.kind === 'drawer') {
+      const d = this.drawers.find((dr) => dr.group === owner);
+      if (d) this.toggleDrawer(d);
       return;
     }
     const prop = this.props.find((p) => p.group === owner);
@@ -1095,6 +1202,21 @@ export class DeskGame {
       this.onMoves(this.moves);
     }
     sfx.grab();
+  }
+
+  // Slide a drawer open/closed. Opening one counts as a move (like shifting a
+  // prop), and only the first open of each drawer counts.
+  private toggleDrawer(d: Drawer): void {
+    const g = d.group;
+    const toZ = d.open ? d.closedZ : d.openZ;
+    this.tweens.push({ target: g.position, fromX: g.position.x, fromY: g.position.y, fromZ: g.position.z, toX: g.position.x, toY: g.position.y, toZ, t: 0, dur: 0.32, ease: easeOutCubic });
+    d.open = !d.open;
+    sfx.grab();
+    if (d.open && !d.counted) {
+      d.counted = true;
+      this.moves += 1;
+      this.onMoves(this.moves);
+    }
   }
 
   private onMove(e: PointerEvent): void {

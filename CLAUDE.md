@@ -114,6 +114,21 @@ Common touches streak + `day:*` leaderboard. net.ts localStorage fallback mirror
 this (per-day `done` map). New species (`sparkfly/aurora/nocturne`) have silhouette
 features in `addSpeciesFeatures`.
 
+## Drawers (2026-07-11) — kinematic pull-out hiding spots
+A **desk caddy** (`buildDrawerUnit`, front-left of the desk) with two pull-out
+drawers. NOT physics bodies (that's why the original drawers were removed) — the
+shell is fixed set-dressing and the drawer groups **slide** via the tween system.
+Clicking a drawer front (raycast `userData.kind==='drawer'` → `toggleDrawer`)
+slides it open/closed; first open counts a **move**. The critter can hide **inside
+the bottom drawer** (`hides:true`; the top drawer is an openable decoy — the
+critter pokes above the shell if placed there). Occlusion works because the whole
+unit is added to the raycast targets (`drawerRoots`), so the shell + closed front
+panel block the critter until you pull the drawer out. Hiding a critter parents it
+to the drawer group at `cavity` (slides out with the drawer); `start()` resets all
+drawers closed and `critter.removeFromParent()` unparents on the next hunt. Drawers
+are category `'dark'` (fits the "somewhere dark and shut away" clue). Verified:
+closed → ray hits drawer/shell (critter hidden); open → ray hits critter (catchable).
+
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
 everyone hunts the same **daily trio** (date-seeded); a one-line **clue** hints
