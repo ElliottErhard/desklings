@@ -73,6 +73,9 @@ const DESK_TOP = 0.25;
 // purpose: a full match is invisible, not camouflaged. If hunts start feeling
 // unfair, turn THIS down first — it's the cheapest difficulty dial.
 const CAMO_MIX = 0.45;
+// Top speed the held prop chases the cursor at. Bounded so a fast flick can't
+// tunnel a prop through its neighbours in a single step.
+const DRAG_SPEED = 15;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
 const DIFF: Record<Rarity, { scale: number; hint: number }> = {
   Common: { scale: 0.46, hint: 32 },
@@ -120,6 +123,9 @@ export class DeskGame {
   // Eased hold height of the grabbed prop (body-origin y), so it climbs onto and
   // off of piles smoothly instead of snapping between levels.
   private heldY = DESK_TOP;
+  // Bodies currently stacked on top of the grabbed prop. Excluded from its support
+  // raycast so it doesn't try to climb its own passengers.
+  private carried: Set<CANNON.Body> = new Set();
   private grabOffX = 0;
   private grabOffZ = 0;
   private dragTX = 0;
@@ -692,10 +698,8 @@ export class DeskGame {
     }
     place(this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
     place(this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
-    place(this.buildCrumple(), 2.0, -1.9, 'paper', true);
     place(this.buildJar(0x7e9c86), 1.9, -2.6, 'green', true);
     place(this.buildTape(), -2.0, -2.4, 'paper', true, 0.3);
-    place(this.buildDie(), 1.0, -3.1, 'paper', false, 0.6);
     // Front row, nearest the player — the characterful junk.
     place(this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
     place(this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
@@ -721,10 +725,8 @@ export class DeskGame {
     place(this.buildBook(PAL.book3), -4.3, -1.5, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
     place(this.buildCanister(), -6.4, -2.6, 'dark', true);
     place(this.buildFrame(), -3.3, -2.7, 'dark', true, 0.12);
-    place(this.buildCrumple(), -4.9, 1.4, 'paper', true);
     place(this.buildMarker(0x4d7ea8), -5.0, 0.4, 'paper', false, 0.15);
     place(this.buildEraser(), -4.6, 0.9, 'paper', false, -0.3);
-    place(this.buildDie(), -5.9, -1.4, 'paper', false, 0.3);
 
     // --- right: the warm, lamp-lit corner ---
     place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
@@ -813,7 +815,10 @@ export class DeskGame {
     g.add(led);
     // Collider = the stand/base footprint only (narrow), so the wide screen
     // housing doesn't overlap neighbours and explode on the first physics step.
-    g.userData.phys = { hx: 1.2, hy: 1.9, hz: 0.6, mass: 12 };
+    // Deliberately the heaviest thing on the desk by a wide margin. Now that the
+    // held prop is dynamic, these masses are what stop a sheet of paper (0.35) from
+    // shoving the monitor around — mass ratio IS the feel.
+    g.userData.phys = { hx: 1.2, hy: 1.9, hz: 0.6, mass: 150 };
     return g;
   }
 
@@ -932,25 +937,6 @@ export class DeskGame {
   // Cheap, low-poly filler. Each is its own rigid body: this is the "stuff" you
   // shove aside, and every one of them is somewhere the critter could be.
 
-  // A crumpled ball of paper: an irregular lumpy polyhedron, squashed on random
-  // axes so no two look alike. Rolls beautifully, which is the whole point.
-  private buildCrumple(): THREE.Group {
-    const g = new THREE.Group();
-    const ball = this.mesh(new THREE.DodecahedronGeometry(0.27, 0), this.matte(PAL.paper));
-    ball.position.y = 0.25;
-    ball.scale.set(1, 0.86 + Math.random() * 0.2, 0.92 + Math.random() * 0.16);
-    ball.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    g.add(ball);
-    // A torn corner sticking out — sells "paper" over "rock".
-    const flap = this.rbox(0.22, 0.03, 0.18, this.matte(0xf4eddb), 0.01);
-    flap.position.set(0.16, 0.14, 0.14);
-    flap.rotation.set(0.5, 0.7, 0.3);
-    flap.castShadow = false;
-    g.add(flap);
-    g.userData.phys = { hx: 0.27, hy: 0.25, hz: 0.27, mass: 0.2, cols: [{ t: 'sph', r: 0.26, y: 0.25 }] };
-    return g;
-  }
-
   // Pink eraser in a paper sleeve — the sleeve is what makes it read as an eraser
   // rather than a pink brick.
   private buildEraser(): THREE.Group {
@@ -1026,25 +1012,6 @@ export class DeskGame {
       hx: 0.57, hy: 0.09, hz: 0.09, mass: 0.2,
       cols: [{ t: 'sph', r: 0.09, y: 0.09, x: -0.3 }, { t: 'sph', r: 0.09, y: 0.09, x: 0 }, { t: 'sph', r: 0.09, y: 0.09, x: 0.3 }],
     };
-    return g;
-  }
-
-  // A die — with pips, or it's just a white cube.
-  private buildDie(): THREE.Group {
-    const g = new THREE.Group();
-    const d = this.rbox(0.32, 0.32, 0.32, this.matte(0xe8e2d4), 0.06);
-    d.position.y = 0.16;
-    g.add(d);
-    const pipMat = this.matte(0x2a2320);
-    const pip = (x: number, y: number, z: number): void => {
-      const p = this.mesh(new THREE.SphereGeometry(0.032, 8, 8), pipMat, false);
-      p.position.set(x, 0.16 + y, z);
-      g.add(p);
-    };
-    pip(0, 0.16, 0);                                        // 1, top
-    for (const s of [-0.09, 0.09]) pip(0.16, s, s);         // 2, +x face
-    for (const s of [-0.1, 0, 0.1]) pip(s, s, -0.16);       // 3, -z face
-    g.userData.phys = { hx: 0.16, hy: 0.16, hz: 0.16, mass: 0.15 };
     return g;
   }
 
@@ -1850,10 +1817,17 @@ export class DeskGame {
     if (!prop) return;
     if (prop.fallen) return; // a prop knocked off the desk stays down — not pickable
     this.grabbed = prop;
-    prop.body.type = CANNON.Body.KINEMATIC;
+    // The held prop stays DYNAMIC and is driven by velocity (see update()). It used
+    // to be switched to KINEMATIC, which cannon treats as infinite mass — so a
+    // sheet of paper shoved the monitor across the desk exactly as hard as the
+    // monitor shoved the paper. Keeping it dynamic means momentum transfer respects
+    // the real masses.
     prop.body.wakeUp();
     prop.body.velocity.setZero();
     prop.body.angularVelocity.setZero();
+    // Whatever is stacked on this prop must not be mistaken for the surface it
+    // rests on, or it climbs its own passengers (see supportHeight/stackedOn).
+    this.carried = this.stackedOn(prop);
     // Start the eased hold height where the prop already is, so picking something
     // up off a pile doesn't yank it down to the desk on the first frame.
     this.heldY = prop.body.position.y;
@@ -1975,24 +1949,55 @@ export class DeskGame {
   // whatever single point the centre ray happened to hit and sink through the
   // pile's edge. The max across the samples is the surface it should rest on.
   private supportHeight(prop: Prop, tx: number, tz: number): number {
-    const from = new CANNON.Vec3();
-    const to = new CANNON.Vec3();
-    const hx = prop.hx * 0.8;
-    const hz = prop.hz * 0.8;
+    // ONE ray, down through the prop's CENTRE.
+    //
+    // It used to sample the whole footprint (centre + four corners) and take the
+    // highest hit, so a wide prop wouldn't teeter on one point. That turned out to
+    // be the levitation bug: a book is 2.6 x 1.8, so its corners always overlap
+    // SOMETHING tall nearby (the canister, the tissue box) and it would ride up on
+    // top of whatever a corner happened to clip — the prop appeared to float away
+    // over its neighbours. Only what's under the middle of a thing holds it up.
+    //
+    // Overhanging edges are now the simulation's problem, not ours, which is fine:
+    // the held prop is dynamic, so it shoves what it overlaps instead of clipping.
+    const from = new CANNON.Vec3(tx, 12, tz);
+    const to = new CANNON.Vec3(tx, -6, tz);
     let best = DESK_TOP;
-    for (const [ox, oz] of [[0, 0], [hx, hz], [-hx, hz], [hx, -hz], [-hx, -hz]] as const) {
-      from.set(tx + ox, 12, tz + oz);
-      to.set(tx + ox, -6, tz + oz);
-      // raycastAll, not raycastClosest: the closest hit from above is the held
-      // prop ITSELF (it's at the target), which would mask whatever it's being
-      // carried over. Take the highest hit that isn't the prop in hand.
-      this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
-        if (res.body && res.body !== prop.body && res.hitPointWorld.y > best) {
-          best = res.hitPointWorld.y;
-        }
-      });
-    }
+    // raycastAll, not raycastClosest: the closest hit from above is the held prop
+    // ITSELF, which would mask whatever it's being carried over. Skip it, and skip
+    // anything RESTING ON it (this.carried) — otherwise grabbing the bottom book of
+    // a stack finds the book sitting on top of it, calls that the floor, and lifts
+    // the bottom book onto the pile.
+    this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
+      if (!res.body || res.body === prop.body || this.carried.has(res.body)) return;
+      if (res.hitPointWorld.y > best) best = res.hitPointWorld.y;
+    });
     return best;
+  }
+
+  // Everything currently stacked on top of `prop` (and on top of those, etc).
+  // They must be ignored when working out what the prop is resting on, or the
+  // prop tries to climb its own passengers. They aren't attached — once the prop
+  // slides out from under them they just fall, which is the point.
+  private stackedOn(prop: Prop): Set<CANNON.Body> {
+    const out = new Set<CANNON.Body>();
+    const queue: Prop[] = [prop];
+    while (queue.length) {
+      const base = queue.shift()!;
+      const baseTop = base.body.position.y + base.hy;
+      for (const p of this.props) {
+        if (p === prop || out.has(p.body)) continue;
+        // Its underside sits at or above our top surface...
+        if (p.body.position.y - p.hy < baseTop - 0.12) continue;
+        // ...and its footprint overlaps ours, so it's actually on us.
+        const ox = base.hx + p.hx - Math.abs(base.body.position.x - p.body.position.x);
+        const oz = base.hz + p.hz - Math.abs(base.body.position.z - p.body.position.z);
+        if (ox <= 0 || oz <= 0) continue;
+        out.add(p.body);
+        queue.push(p);
+      }
+    }
+    return out;
   }
 
   // Body up-axis · world up (1 = upright, <0.4 = tipped over).
@@ -2031,6 +2036,7 @@ export class DeskGame {
     if (this.grabbed) {
       const prop = this.grabbed;
       this.grabbed = null;
+      this.carried.clear();
       // Hand it straight back to physics in whatever pose it's in. Props used to
       // slerp themselves back upright on release, which meant nothing you knocked
       // over ever STAYED over — the mess undid itself and the physics read as
@@ -2169,43 +2175,44 @@ export class DeskGame {
   // ---- loop --------------------------------------------------------------
 
   update(dt: number): void {
-    // Hybrid grab: prime the held (KINEMATIC) body's velocity so the physics
-    // solve transfers real momentum to whatever it strikes — piles scatter with
-    // force. Then, after the step, snap it back onto its exact bounded target so
-    // the object in your hand renders dead-steady (no shake). Speed is bounded
-    // so fast flicks don't tunnel through neighbours.
-    let held: { b: CANNON.Body; tx: number; tz: number; y: number } | null = null;
+    // The held prop is a DYNAMIC body steered by velocity toward the cursor — it is
+    // NOT teleported onto its target and NOT made kinematic.
+    //
+    // Both of those were the old design and both made the prop in your hand behave
+    // like an immovable wall: cannon gives a kinematic body infinite mass, and the
+    // post-step position snap let it pass through anything that resisted. A sheet of
+    // paper could therefore bulldoze the monitor. Steering a dynamic body means the
+    // solver settles contacts using the REAL masses, so light things skitter off
+    // heavy ones and heavy things plough through light ones.
+    //
+    // The cost is that the held prop lags the cursor when it's pushing against
+    // something heavy. That lag IS the weight — don't "fix" it by snapping.
     if (this.grabbed && dt > 0) {
       const b = this.grabbed.body;
+      b.wakeUp();
       const dx = this.dragTX - b.position.x;
       const dz = this.dragTZ - b.position.z;
       const dist = Math.hypot(dx, dz);
-      const maxD = 15 * dt;
+      const maxD = DRAG_SPEED * dt;
       const s = dist > maxD ? maxD / dist : 1;
       const tx = b.position.x + dx * s;
       const tz = b.position.z + dz * s;
-      b.velocity.set((tx - b.position.x) / dt, 0, (tz - b.position.z) / dt);
+      // Ride the height of whatever is UNDER the drag target, not a fixed desk-plane
+      // height. This is what makes piles work: lift a prop off a stack, carry it over
+      // others instead of plowing through them, set it down on top of a stack.
+      const supportY = this.supportHeight(this.grabbed, tx, tz);
+      const wantY = supportY + this.grabbed.hy;
+      this.heldY += (wantY - this.heldY) * Math.min(1, dt * 12);
+      b.velocity.set((tx - b.position.x) / dt, (this.heldY - b.position.y) / dt, (tz - b.position.z) / dt);
+      const speed = b.velocity.length();
+      if (speed > DRAG_SPEED) b.velocity.scale(DRAG_SPEED / speed, b.velocity);
       b.angularVelocity.setZero();
       // Ease the held prop upright toward its default pose rather than snapping.
       this.tmpQuat.setFromEuler(0, this.grabbed.homeRotY, 0);
       b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
-      // Ride at the height of whatever is UNDER the drag target, not at a fixed
-      // desk-plane height. This is what makes piles work: you can lift a prop off
-      // a stack, carry it over other props instead of plowing through them, and
-      // set it down on top of a stack. Eased (not snapped) so it climbs smoothly.
-      const supportY = this.supportHeight(this.grabbed, tx, tz);
-      const wantY = supportY + this.grabbed.hy;
-      this.heldY += (wantY - this.heldY) * Math.min(1, dt * 12);
-      held = { b, tx, tz, y: this.heldY };
     }
 
     this.world.step(1 / 60, dt, 3);
-
-    if (held) {
-      held.b.position.set(held.tx, held.y, held.tz);
-      held.b.velocity.setZero();
-      held.b.angularVelocity.setZero();
-    }
 
     // Sync meshes. Render from cannon-es' interpolated pose so tumbling props
     // glide smoothly between fixed physics substeps instead of stepping. A
