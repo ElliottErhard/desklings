@@ -28,7 +28,8 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void; messy?: () => void; messed: boolean };
+type MessKind = 'pen' | 'paper' | 'soil' | 'tissue';
 type Drawer = { group: THREE.Group; open: boolean; counted: boolean; closedZ: number; openZ: number; cavity: THREE.Vector3; hides: boolean };
 
 const START_LIVES = 3;
@@ -111,6 +112,8 @@ export class DeskGame {
   private tissuePop: THREE.Mesh | null = null;
   private tissueBaseY = 0.82;
   private speakerCones: THREE.Mesh[] = [];
+  // Debris that accumulates on the desk as you rummage (persists until a new hunt).
+  private messPile: THREE.Object3D[] = [];
 
   private critter!: THREE.Group;
   private critterBody: THREE.Mesh | null = null;
@@ -622,7 +625,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
+    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false, messed: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -669,13 +672,16 @@ export class DeskGame {
     place(this.buildMouse(), 2.9, 1.55, 'tech', false, -0.15);
     const phone = place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
     phone.interact = () => this.buzzPhone(phone);
-    place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
-    place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
+    const papers = place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
+    papers.messy = () => this.spawnMess('paper', papers.body.position, 3);
+    const penHolder = place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
+    penHolder.messy = () => this.spawnMess('pen', penHolder.body.position, 5);
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
     this.mugProp = place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
     place(this.buildBottle(), 4.5, 0.7, 'warm', true);
     const tissue = place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
     tissue.interact = () => this.popTissue();
+    tissue.messy = () => this.spawnMess('tissue', tissue.body.position, 2);
     // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
     // rummaging here costs you more moves/mess. The bottom one is the hide spot.
     [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
@@ -689,7 +695,9 @@ export class DeskGame {
     speaker.interact = () => this.thumpSpeaker();
     const plant = place(this.buildPlant(), 5.0, -2.55, 'green', true);
     plant.interact = () => this.swayPlant();
-    place(this.buildCactus(), 6.5, 1.5, 'green', true);
+    plant.messy = () => this.spawnMess('soil', plant.body.position, 8);
+    const cactus = place(this.buildCactus(), 6.5, 1.5, 'green', true);
+    cactus.messy = () => this.spawnMess('soil', cactus.body.position, 6);
 
     // A real pull-out drawer in the desk's front-right apron — extra hiding spot.
     this.buildDeskDrawer(3.9);
@@ -1282,6 +1290,7 @@ export class DeskGame {
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
       p.fallen = false;
+      p.messed = false;
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
@@ -1304,6 +1313,8 @@ export class DeskGame {
     this.steamT = 0;
     for (const obj of this.ephemera) obj.removeFromParent();
     this.ephemera = [];
+    for (const obj of this.messPile) obj.removeFromParent();
+    this.messPile = [];
     if (this.phoneCanvas) this.drawPhone(null);
     this.typedText = '';
     if (this.tissuePop) this.tissuePop.position.y = this.tissueBaseY;
@@ -1484,6 +1495,37 @@ export class DeskGame {
     sfx.thump();
   }
 
+  // ---- desk mess ---------------------------------------------------------
+
+  private makeDebris(kind: MessKind): THREE.Mesh {
+    if (kind === 'pen') return this.cyl(0.04, 0.04, 1.1, this.plastic(PAL.pen[Math.floor(Math.random() * PAL.pen.length)]!), 6);
+    if (kind === 'paper') return this.rbox(0.9 + Math.random() * 0.3, 0.02, 1.1, this.matte(PAL.paper), 0.02);
+    if (kind === 'tissue') return this.rbox(0.42, 0.12, 0.42, this.matte(0xffffff), 0.06);
+    return this.mesh(new THREE.SphereGeometry(0.05 + Math.random() * 0.05, 6, 5), this.matte(0x2a1f16)); // soil crumb
+  }
+
+  // Signature mess for an item: debris bursts out and settles on the desk,
+  // where it stays — so the desk gets messier the more you rummage.
+  private spawnMess(kind: MessKind, at: CANNON.Vec3, count: number): void {
+    const restY = DESK_TOP + (kind === 'pen' ? 0.04 : kind === 'soil' ? 0.05 : 0.03);
+    for (let i = 0; i < count; i++) {
+      const d = this.makeDebris(kind);
+      d.castShadow = false;
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.4 + Math.random() * 1.5;
+      const tx = clamp(at.x + Math.cos(a) * r, -7, 7);
+      const tz = clamp(at.z + Math.sin(a) * r, -3, 3);
+      d.position.set(at.x, at.y + 0.35, at.z);
+      if (kind === 'pen') d.rotation.set(Math.PI / 2, Math.random() * Math.PI, 0);
+      else if (kind === 'soil') d.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      else d.rotation.set(0, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3);
+      this.scene.add(d);
+      this.messPile.push(d);
+      this.tweens.push({ target: d.position, fromX: at.x, fromY: at.y + 0.35, fromZ: at.z, toX: tx, toY: restY, toZ: tz, t: 0, dur: 0.5 + Math.random() * 0.35, ease: easeOutCubic });
+    }
+    sfx.rustle();
+  }
+
   // Coffee spills into a spreading puddle when the mug tips over.
   private spillMug(at: CANNON.Vec3): void {
     const puddle = this.mesh(new THREE.CircleGeometry(0.75, 24), new THREE.MeshStandardMaterial({ color: PAL.coffee, roughness: 0.15, metalness: 0.1 }), false);
@@ -1530,6 +1572,11 @@ export class DeskGame {
         this.onMoves(this.moves);
       }
       sfx.grab();
+      // Disturbing a messy item once spills its signature debris.
+      if (prop.messy && !prop.messed) {
+        prop.messed = true;
+        prop.messy();
+      }
     }
     if (!this.rayToPlane(e)) return;
     // Allow dragging slightly past the desk edges — release it there and it

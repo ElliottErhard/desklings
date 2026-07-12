@@ -162,6 +162,17 @@ Items aren't just draggable clutter now — some can be **used**, and several re
   scale, key y). Interactive items now number **7** (monitor/keyboard/phone/lamp/
   tissue/speaker/plant); mug reacts via physics.
 
+## Desk mess (2026-07-11) — rummaging leaves a trail
+Each "messy" prop has a signature `messy()` that fires the **first time it's
+disturbed** (in `onMove`'s first-drag block, guarded by `prop.messed`). It spills
+debris (`spawnMess(kind, at, count)` → `makeDebris`) that bursts out and settles
+on the desk, and **stays** (accumulates in `messPile`, non-physics, cleared on
+`start()`). So the desk visibly degrades the more you rummage — evidence of your
+digging, which pairs with the fewest-moves score. Signatures: pen cup → 5 pens,
+papers → 3 sheets, tissue box → 2 tissues, plant → 8 soil crumbs, cactus → 6.
+(Mug spills coffee via the physics-tip path instead.) `MessKind = pen|paper|soil|
+tissue`. Verified: 5 messy items → 24 debris pieces settle at y≈0.28.
+
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
 everyone hunts the same **daily trio** (date-seeded); a one-line **clue** hints
