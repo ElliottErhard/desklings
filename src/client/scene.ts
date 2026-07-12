@@ -76,6 +76,20 @@ const CAMO_MIX = 0.45;
 // Top speed the held prop chases the cursor at. Bounded so a fast flick can't
 // tunnel a prop through its neighbours in a single step.
 const DRAG_SPEED = 15;
+// How fast a held prop can climb ONTO something it's carried over. Only ever used
+// upward — a held prop is never driven downward (gravity does that), because a
+// forced descent rams it through whatever is underneath.
+const CLIMB_SPEED = 6;
+// How fast a held prop may SINK toward its support. Deliberately slow: a fast forced
+// descent rams the prop through whatever is beneath it (the solver can't push back
+// against a velocity that's overwritten every frame). Gentle, and contacts resolve.
+const DROP_SPEED = 2;
+// A held prop hovers this far above whatever it's resting on — you PICK IT UP, you
+// don't scrape it along. Without the lift, a book dragged off the top of a pile
+// stays in contact with the book beneath and friction drags the whole stack with it
+// (the stack "won't come apart"). It also just feels better: the prop separates from
+// the desk when you take hold of it, and drops back when you let go.
+const GRAB_LIFT = 0.12;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
 const DIFF: Record<Rarity, { scale: number; hint: number }> = {
   Common: { scale: 0.46, hint: 32 },
@@ -120,9 +134,6 @@ export class DeskGame {
   private readonly tmpQuat = new CANNON.Quaternion();
   private readonly tmpOff = new THREE.Vector3();
   private readonly tmpCam = new THREE.Vector3();
-  // Eased hold height of the grabbed prop (body-origin y), so it climbs onto and
-  // off of piles smoothly instead of snapping between levels.
-  private heldY = DESK_TOP;
   // Bodies currently stacked on top of the grabbed prop. Excluded from its support
   // raycast so it doesn't try to climb its own passengers.
   private carried: Set<CANNON.Body> = new Set();
@@ -217,6 +228,10 @@ export class DeskGame {
 
     this.world.allowSleep = true;
     const cm = this.world.defaultContactMaterial;
+    // Tried dropping this to 0.28 to make stacks separate more easily; it made things
+    // WORSE (a pulled book dragged its neighbours further, and piles rested less
+    // solidly). Stacks coming apart is GRAB_LIFT's job — the held prop lifts clear of
+    // what it was sitting on, so there's no contact left to drag anything.
     cm.friction = 0.42;
     // No bounce: restitution re-energises resting contacts and is the main
     // source of pile "buzz". Liveliness comes from scatter velocity + knock SFX.
@@ -1828,9 +1843,6 @@ export class DeskGame {
     // Whatever is stacked on this prop must not be mistaken for the surface it
     // rests on, or it climbs its own passengers (see supportHeight/stackedOn).
     this.carried = this.stackedOn(prop);
-    // Start the eased hold height where the prop already is, so picking something
-    // up off a pile doesn't yank it down to the desk on the first frame.
-    this.heldY = prop.body.position.y;
     this.dragPlane.setFromNormalAndCoplanarPoint(UP, new THREE.Vector3(0, DESK_TOP, 0));
     if (this.rayToPlane(e)) {
       this.grabOffX = prop.body.position.x - this.dragPoint.x;
@@ -1948,30 +1960,43 @@ export class DeskGame {
   // a wide prop like a book, dragged half-on a pile, would otherwise balance on
   // whatever single point the centre ray happened to hit and sink through the
   // pile's edge. The max across the samples is the surface it should rest on.
-  private supportHeight(prop: Prop, tx: number, tz: number): number {
-    // ONE ray, down through the prop's CENTRE.
-    //
-    // It used to sample the whole footprint (centre + four corners) and take the
-    // highest hit, so a wide prop wouldn't teeter on one point. That turned out to
-    // be the levitation bug: a book is 2.6 x 1.8, so its corners always overlap
-    // SOMETHING tall nearby (the canister, the tissue box) and it would ride up on
-    // top of whatever a corner happened to clip — the prop appeared to float away
-    // over its neighbours. Only what's under the middle of a thing holds it up.
-    //
-    // Overhanging edges are now the simulation's problem, not ours, which is fine:
-    // the held prop is dynamic, so it shoves what it overlaps instead of clipping.
-    const from = new CANNON.Vec3(tx, 12, tz);
-    const to = new CANNON.Vec3(tx, -6, tz);
+  // The surface height beneath a held prop. Two different questions, two answers:
+  //
+  //   wide = false (CENTRE ray)      — what should it CLIMB onto?
+  //   wide = true  (FOOTPRINT max)   — what must it not SINK THROUGH?
+  //
+  // They have to differ, and each rule fixes a bug the other one causes:
+  //  - Climbing on the footprint max is the levitation bug: a book is 2.6 x 1.8, so
+  //    a corner always clips something tall nearby (the canister, the tissue box) and
+  //    the book rides up on top of whatever it grazed. Only what's under the MIDDLE
+  //    of a thing should hold it up.
+  //  - Sinking to the centre ray is the pile-shoving bug: as a book slides off a
+  //    stack its centre clears the stack first, so it starts descending while still
+  //    overlapping the book below, clips it, and knocks the pile apart. Its FULL
+  //    footprint has to be clear before it may drop.
+  //
+  // Either way it skips the held prop itself, and anything RESTING ON it — otherwise
+  // grabbing the bottom book of a stack finds the book on top of it, calls that the
+  // floor, and lifts the bottom book onto the pile.
+  private supportHeight(prop: Prop, tx: number, tz: number, wide: boolean): number {
+    const from = new CANNON.Vec3();
+    const to = new CANNON.Vec3();
+    const hx = prop.hx * 0.8;
+    const hz = prop.hz * 0.8;
+    const samples = wide
+      ? ([[0, 0], [hx, hz], [-hx, hz], [hx, -hz], [-hx, -hz]] as const)
+      : ([[0, 0]] as const);
     let best = DESK_TOP;
-    // raycastAll, not raycastClosest: the closest hit from above is the held prop
-    // ITSELF, which would mask whatever it's being carried over. Skip it, and skip
-    // anything RESTING ON it (this.carried) — otherwise grabbing the bottom book of
-    // a stack finds the book sitting on top of it, calls that the floor, and lifts
-    // the bottom book onto the pile.
-    this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
-      if (!res.body || res.body === prop.body || this.carried.has(res.body)) return;
-      if (res.hitPointWorld.y > best) best = res.hitPointWorld.y;
-    });
+    for (const [ox, oz] of samples) {
+      from.set(tx + ox, 12, tz + oz);
+      to.set(tx + ox, -6, tz + oz);
+      // raycastAll, not raycastClosest: the nearest hit from above is the held prop
+      // itself, which would mask whatever it's being carried over.
+      this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
+        if (!res.body || res.body === prop.body || this.carried.has(res.body)) return;
+        if (res.hitPointWorld.y > best) best = res.hitPointWorld.y;
+      });
+    }
     return best;
   }
 
@@ -2197,15 +2222,38 @@ export class DeskGame {
       const s = dist > maxD ? maxD / dist : 1;
       const tx = b.position.x + dx * s;
       const tz = b.position.z + dz * s;
-      // Ride the height of whatever is UNDER the drag target, not a fixed desk-plane
-      // height. This is what makes piles work: lift a prop off a stack, carry it over
-      // others instead of plowing through them, set it down on top of a stack.
-      const supportY = this.supportHeight(this.grabbed, tx, tz);
-      const wantY = supportY + this.grabbed.hy;
-      this.heldY += (wantY - this.heldY) * Math.min(1, dt * 12);
-      b.velocity.set((tx - b.position.x) / dt, (this.heldY - b.position.y) / dt, (tz - b.position.z) / dt);
-      const speed = b.velocity.length();
-      if (speed > DRAG_SPEED) b.velocity.scale(DRAG_SPEED / speed, b.velocity);
+      // Horizontal steering. Vertical is handled separately below, because the two
+      // directions want completely different rules.
+      b.velocity.x = (tx - b.position.x) / dt;
+      b.velocity.z = (tz - b.position.z) / dt;
+      const flat = Math.hypot(b.velocity.x, b.velocity.z);
+      if (flat > DRAG_SPEED) {
+        b.velocity.x *= DRAG_SPEED / flat;
+        b.velocity.z *= DRAG_SPEED / flat;
+      }
+
+      // Vertical: the prop hovers GRAB_LIFT clear of what's under it. It RISES to
+      // climb onto whatever its centre passes over, SINKS only once its whole
+      // footprint is clear of what it's leaving, and otherwise HOLDS its height.
+      //
+      // The three cases are separate on purpose (see supportHeight): rising on the
+      // centre stops it levitating onto things it merely grazes, and sinking only on
+      // a clear footprint stops it clipping the pile it's being lifted off — which is
+      // what knocked stacks apart. Sinking is also speed-clamped, because a forced
+      // fast descent rams the prop straight through whatever is beneath it (the solver
+      // can't push back against a velocity that's overwritten every frame).
+      const riseTo = this.supportHeight(this.grabbed, tx, tz, false) + this.grabbed.hy + GRAB_LIFT;
+      const floor = this.supportHeight(this.grabbed, tx, tz, true) + this.grabbed.hy + GRAB_LIFT;
+      if (b.position.y < riseTo) {
+        b.velocity.y = Math.min((riseTo - b.position.y) / dt, CLIMB_SPEED);
+      } else if (b.position.y > floor) {
+        b.velocity.y = Math.max((floor - b.position.y) / dt, -DROP_SPEED);
+      } else {
+        // Hovering over an overhang: hold this height. Cancel gravity rather than
+        // zeroing the velocity — cannon adds g*dt inside the step, so a zero here
+        // still sags, and the sag is what re-contacts the pile and drags it along.
+        b.velocity.y = -this.world.gravity.y * dt;
+      }
       b.angularVelocity.setZero();
       // Ease the held prop upright toward its default pose rather than snapping.
       this.tmpQuat.setFromEuler(0, this.grabbed.homeRotY, 0);
