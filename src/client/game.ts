@@ -55,6 +55,7 @@ async function main(): Promise<void> {
       }
     }
   };
+  game.onLives = (n) => ui.setLives(n);
   game.onStatus = (m) => ui.setStatus(m);
   game.onCaught = (sp, moves, ms) => {
     void handleCaught(sp, moves, ms);

@@ -28,8 +28,13 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; righting: boolean; interact?: () => void };
+// A pedestal drawer: a tray that slides forward (+z) on a rail. It holds clutter
+// and can hide the critter, which stays fully occluded (by the desktop overhang)
+// until the drawer is pulled far enough out to clear the front edge.
+type Drawer = { root: THREE.Group; closedZ: number; maxOpen: number; open: number; target: number; counted: boolean; slotY: number; slotZ: number };
 
+const START_LIVES = 3;
 const DESK_TOP = 0.25;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
 const DIFF: Record<Rarity, { scale: number; hint: number }> = {
@@ -37,6 +42,9 @@ const DIFF: Record<Rarity, { scale: number; hint: number }> = {
   Rare: { scale: 0.46, hint: 42 },
   Legendary: { scale: 0.4, hint: 58 },
 };
+// Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
+// fallen once (costing a life), then let it rest on the floor. It stays down.
+const FALL_Y = -0.8;
 
 // A fixed-camera 3D workstation with light rigid-body physics (cannon-es): props
 // collide (no clipping) and can be shoved and knocked off the desk (costing a
@@ -53,8 +61,13 @@ export class DeskGame {
   private readonly dragPoint = new THREE.Vector3();
   private readonly worldPos = new THREE.Vector3();
 
-  private readonly camBasePos = new THREE.Vector3(0, 9.0, 11.4);
-  private readonly camBaseLook = new THREE.Vector3(0, -0.3, -0.3);
+  // Close and low: the desk surface fills the frame and the props read big and
+  // tactile. A low angle also makes tall props occlude MORE, which serves the
+  // hiding. Keep the roam multipliers in update() small to match — at this
+  // distance a little camera movement is a lot of angular sweep, and too much
+  // would let the player peek behind cover without moving anything.
+  private readonly camBasePos = new THREE.Vector3(0, 5.8, 8.4);
+  private readonly camBaseLook = new THREE.Vector3(0, 0.55, -1.3);
   private aimX = 0;
   private aimY = 0;
   private curX = 0;
@@ -62,7 +75,10 @@ export class DeskGame {
 
   private readonly world = new CANNON.World({ gravity: new CANNON.Vec3(0, -13, 0) });
   private props: Prop[] = [];
+  private drawers: Drawer[] = [];
+  private deskOccluder: THREE.Mesh | null = null;
   private grabbed: Prop | null = null;
+  private readonly tmpQuat = new CANNON.Quaternion();
   private grabOffX = 0;
   private grabOffZ = 0;
   private dragTX = 0;
@@ -81,10 +97,14 @@ export class DeskGame {
   private lampOn = true;
   private lightLevel = 1;
   private lightTarget = 1;
-  private readonly baseKey = 2.1;
-  private readonly baseHemi = 0.6;
-  private readonly baseFill = 0.35;
-  private readonly baseLamp = 4.2;
+  private readonly baseKey = 1.45;
+  private readonly baseHemi = 0.22;
+  private readonly baseFill = 0.42;
+  // Kept modest ON PURPOSE: the lamp sits inches from the desk, so decay-2
+  // falloff means a high intensity blows out its immediate neighbours into a
+  // white blob long before it lights the far side. Reach comes from `distance`,
+  // and the far side is the fill's job — not this light's.
+  private readonly baseLamp = 6.6;
   private readonly baseBulb = 0.16;
   private phoneCanvas: HTMLCanvasElement | null = null;
   private phoneTex: THREE.CanvasTexture | null = null;
@@ -121,12 +141,14 @@ export class DeskGame {
   private species!: Species;
   private state: 'idle' | 'searching' | 'found' = 'idle';
   private elapsed = 0;
+  private lives = START_LIVES;
   private hintMark: THREE.Mesh | null = null;
   private moved = new Set<Prop>();
   private moves = 0;
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
+  onLives: (n: number) => void = () => {};
   onStatus: (msg: string) => void = () => {};
   onCaught: (species: Species, moves: number, ms: number) => void = () => {};
 
@@ -136,7 +158,7 @@ export class DeskGame {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.05;
     container.appendChild(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(PAL.bg);
@@ -149,12 +171,14 @@ export class DeskGame {
     this.world.allowSleep = true;
     const cm = this.world.defaultContactMaterial;
     cm.friction = 0.42;
-    cm.restitution = 0.16; // a little life in the knocks, not a dead thud
-    // Firm contacts so piles rest solid instead of sinking + buzzing.
+    // No bounce: restitution re-energises resting contacts and is the main
+    // source of pile "buzz". Liveliness comes from scatter velocity + knock SFX.
+    cm.restitution = 0.0;
+    // Firm but slightly relaxed contacts so piles rest solid without buzzing.
     cm.contactEquationStiffness = 1e8;
-    cm.contactEquationRelaxation = 3;
+    cm.contactEquationRelaxation = 4;
     cm.frictionEquationStiffness = 1e8;
-    cm.frictionEquationRelaxation = 3;
+    cm.frictionEquationRelaxation = 4;
     const gs = new CANNON.GSSolver();
     gs.iterations = 20;
     gs.tolerance = 0.001;
@@ -189,7 +213,9 @@ export class DeskGame {
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.5, 0.88));
+    // Enough to make the bulb and screen glow, with the threshold high enough
+    // that lamp-lit props don't smear into the bloom along with them.
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.34, 0.6, 0.86));
     this.composer.addPass(new OutputPass());
 
     this.renderer.domElement.addEventListener('pointerdown', (e) => this.onDown(e));
@@ -232,11 +258,22 @@ export class DeskGame {
     return this.mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
   }
 
+  // Three sources, no fake sun. The desk is lit by a lamp in a dark room, so the
+  // *colour contrast* does the work (warm pool vs cool screen vs blue moon) —
+  // not overall brightness. Raising the ambient to "see better" is what made
+  // this read as murk instead of night; don't.
   private addLights(): void {
-    this.hemiLight = new THREE.HemisphereLight(0x9aa6c0, 0x2a2018, this.baseHemi);
+    // Warm floor bounce only. The sky term is nearly dead — the room is dark.
+    this.hemiLight = new THREE.HemisphereLight(0x5b6480, 0x2a1d12, this.baseHemi);
     this.scene.add(this.hemiLight);
-    const key = new THREE.DirectionalLight(0xfff2dd, this.baseKey);
-    key.position.set(6, 13, 8);
+
+    // The "key" is NOT a sun — it's the lamp's shadow-caster. It sits at the
+    // lamp (up and to the right) and is coloured like the bulb, so shadows fall
+    // away from the lamp and match its pool. A PointLight at the bulb would be
+    // more physical but costs a 6-face cube shadow map — a mobile perf risk we
+    // don't need to take for a fixed camera.
+    const key = new THREE.DirectionalLight(0xffcf9a, this.baseKey);
+    key.position.set(9, 10, -1.5);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     key.shadow.camera.near = 0.5;
@@ -250,11 +287,16 @@ export class DeskGame {
     key.shadow.camera.bottom = -s;
     this.scene.add(key);
     this.keyLight = key;
-    const fill = new THREE.DirectionalLight(0x8aa0c0, this.baseFill);
-    fill.position.set(-8, 5, 6);
+
+    // Cool rim from the window side — the counter-colour that keeps the shadowed
+    // left of the desk from going dead. Survives the lamp being switched off.
+    const fill = new THREE.DirectionalLight(0x7f9ad0, this.baseFill);
+    fill.position.set(-9, 5, 5);
     this.scene.add(fill);
     this.fillLight = fill;
-    const screenLight = new THREE.PointLight(0x6fb0d0, 6, 10, 2);
+
+    // Monitor glow: the cool source at the centre of the desk.
+    const screenLight = new THREE.PointLight(0x6fb0d0, 7, 11, 2);
     screenLight.position.set(0, 2.2, 0.5);
     this.scene.add(screenLight);
   }
@@ -509,6 +551,11 @@ export class DeskGame {
     // Low damping so struck props actually tumble, roll, and skitter instead of
     // stopping dead — that's most of the "chaotic" feel.
     const body = new CANNON.Body({ mass: phys.mass, type: CANNON.Body.DYNAMIC, linearDamping: 0.15, angularDamping: 0.25 });
+    // Let a settled prop sleep quickly so resting piles go perfectly still
+    // instead of micro-vibrating forever. Collisions wake them again.
+    body.allowSleep = true;
+    body.sleepSpeedLimit = 0.15;
+    body.sleepTimeLimit = 0.4;
     // Match colliders to the visual shape (cylinders/spheres for round props);
     // fall back to a single box sized from hx/hy/hz for the boxy ones.
     const cols: Collider[] = phys.cols ?? [{ t: 'box', hx: phys.hx, hy: phys.hy, hz: phys.hz, y: phys.hy }];
@@ -528,7 +575,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
+    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false, righting: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -537,6 +584,11 @@ export class DeskGame {
   private buildDesk(): void {
     const top = this.rbox(16, 0.5, 7.2, this.wood(PAL.deskTop), 0.14);
     top.castShadow = false;
+    // The desktop doubles as a raycast occluder: its front overhang blocks the
+    // line of sight into a closed drawer, so a critter tucked inside can't be
+    // clicked until the drawer is pulled out past the edge.
+    top.userData.kind = 'desk';
+    this.deskOccluder = top;
     this.scene.add(top);
     const edge = this.rbox(16, 0.2, 7.3, this.wood(PAL.deskEdge), 0.1);
     edge.position.y = -0.22;
@@ -549,13 +601,13 @@ export class DeskGame {
     const cabinet = this.rbox(5, 3.4, 5, this.wood(PAL.cabinet), 0.08);
     cabinet.position.set(0, -1.95, 0);
     this.scene.add(cabinet);
-    for (const lx of [-6.9, 6.9]) {
-      for (const lz of [-3.0, 3.0]) {
-        const leg = this.rbox(0.5, 3.4, 0.5, this.wood(PAL.leg), 0.06);
-        leg.position.set(lx, -1.95, lz);
-        this.scene.add(leg);
-      }
+    // Left side keeps its legs; the right side becomes a drawer pedestal.
+    for (const lz of [-3.0, 3.0]) {
+      const leg = this.rbox(0.5, 3.4, 0.5, this.wood(PAL.leg), 0.06);
+      leg.position.set(-6.9, -1.95, lz);
+      this.scene.add(leg);
     }
+    this.buildPedestal();
 
     const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y = DESK_TOP): Prop => {
       g.position.set(x, y, z);
@@ -565,6 +617,12 @@ export class DeskGame {
     // Staggered depth pockets (not one tidy back row) — better hiding spots.
     // canHide per category: tech=monitor,speaker · dark=frame,headphones,canister
     // · paper=books,penholder,tissue · warm=mug,lamp,bottle · green=plant,cactus.
+    //
+    // KEEP THE X-SPREAD TIGHT (roughly |x| <= 6.5). The desk is 16 wide but the
+    // props must live in a narrower band than that: on a portrait phone the
+    // camera has to pull back far enough to fit the WIDEST prop, and every extra
+    // unit of spread shrinks the desk on mobile until it's an unreadable strip.
+    // Spread the depth (z) for interest instead — it costs nothing.
     const monitor = place(this.buildMonitor(), 0, -2.2, 'tech', true);
     monitor.interact = () => this.tapMonitor();
     const keyboard = place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
@@ -572,33 +630,138 @@ export class DeskGame {
     this.keyboardBody = keyboard.body;
     // Rotated so the scroll wheel sits at the front (toward the screen).
     place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
-    const phone = place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
+    const phone = place(this.buildPhone(), -3.9, 1.6, 'tech', false, 0.2);
     phone.interact = () => this.buzzPhone(phone);
-    place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
+    // The papers used to sit at z=-0.3 (hz 1.0), overlapping the keyboard's
+    // footprint (z=1.4, hz 0.75) by a sliver — physics shoved them apart on step
+    // one and it read as clipping. Nudged back and right into the gap between
+    // the monitor (ends z=-1.6) and the keyboard (starts z=0.65).
+    place(this.buildPapers(), 2.1, -0.7, 'paper', false, -0.2);
     place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
-    this.mugProp = place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
-    place(this.buildBottle(), 4.5, 0.7, 'warm', true);
-    place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
-    // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
-    // rummaging here costs you more moves/mess. The bottom one is the hide spot.
-    [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
-      place(this.buildBook(c), -5.0, -1.1, 'paper', i === 0, (i - 1) * 0.05, DESK_TOP + i * 0.34);
-    });
-    place(this.buildCanister(), -6.9, -2.2, 'dark', true);
-    const lamp = place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
+    this.mugProp = place(this.buildMug(), 3.6, 0.1, 'warm', true, 0.4);
+    place(this.buildBottle(), 4.3, 0.7, 'warm', true);
+    // Kept OFF the lamp's right-hand corner: a cream box inches from the bulb
+    // blew out to pure white. On the shadowed left it stays readable and gives
+    // that side a light-toned prop to see by.
+    place(this.buildTissue(), -5.8, 1.0, 'paper', true, -0.12);
+    // A short pile of books rendered as ONE rigid body — separate stacked
+    // dynamic bodies jitter and shove through each other. The whole pile tumbles
+    // together when knocked and stays where it lands. It's a hide spot.
+    // NB: books are WIDE (hx 1.45) — the canister has to clear that, not just
+    // clear the book's centre, or the two start interpenetrating and shove apart.
+    place(this.buildBooks(), -4.4, -1.1, 'paper', true, 0.06);
+    place(this.buildCanister(), -6.5, -2.2, 'dark', true);
+    const lamp = place(this.buildLamp(), 5.9, -2.0, 'warm', true, -0.35);
     lamp.interact = () => this.toggleLamp();
     place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
     const speaker = place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
     speaker.interact = () => this.thumpSpeaker();
-    const plant = place(this.buildPlant(), 5.0, -2.55, 'green', true);
+    const plant = place(this.buildPlant(), 4.7, -2.55, 'green', true);
     plant.interact = () => this.swayPlant();
-    place(this.buildCactus(), 6.5, 1.5, 'green', true);
+    place(this.buildCactus(), 5.8, 1.5, 'green', true);
 
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
     this.critter.visible = false;
     this.scene.add(this.critter);
+  }
+
+  // ---- drawer pedestal ---------------------------------------------------
+
+  // A right-hand pedestal (a closed cabinet, open only at the front) housing two
+  // drawers. The desktop above overhangs its face, so closed drawers hide their
+  // contents completely — natural furniture, and the source of the difficulty.
+  private buildPedestal(): void {
+    const px = 6.0;
+    const pyC = -1.95;
+    const ph = 3.3;
+    const pDepth = 6.6;
+    const pw = 3.4;
+    const t = 0.15;
+    const shell = this.wood(PAL.cabinet);
+    const panel = (w: number, h: number, d: number, x: number, y: number, z: number): void => {
+      const m = this.rbox(w, h, d, shell, 0.04);
+      m.position.set(x, y, z);
+      m.castShadow = false;
+      this.scene.add(m);
+    };
+    panel(pw, ph, t, px, pyC, -3.3 + t / 2); // back
+    panel(t, ph, pDepth, px - pw / 2 + t / 2, pyC, 0); // left side
+    panel(t, ph, pDepth, px + pw / 2 - t / 2, pyC, 0); // right side
+    panel(pw, t, pDepth, px, pyC - ph / 2 + t / 2, 0); // bottom
+    panel(pw, t, pDepth, px, pyC + ph / 2 - t / 2, 0); // top
+    // Top drawer (shallow) then bottom drawer (deep). closedZ tucks the face just
+    // under the desktop's front overhang.
+    this.drawers = [
+      this.buildDrawer(px, -1.125, 3.0, 1.25, 3.2),
+      this.buildDrawer(px, -2.675, 3.0, 1.55, 3.2),
+    ];
+  }
+
+  private buildDrawer(cx: number, cy: number, w: number, h: number, closedZ: number): Drawer {
+    const root = new THREE.Group();
+    root.position.set(cx, cy, closedZ);
+    root.userData.kind = 'drawer';
+    const face = this.wood(PAL.drawerFront);
+    const inner = this.matte(PAL.drawerInner);
+    const front = this.rbox(w, h - 0.08, 0.14, face, 0.05);
+    root.add(front);
+    const handle = this.rbox(w * 0.34, 0.13, 0.14, this.metal(PAL.handle), 0.06);
+    handle.position.set(0, 0, 0.15);
+    root.add(handle);
+    // Tray: floor + back + two low sides, open at the top, set behind the face.
+    const tw = w - 0.24;
+    const depth = 2.5;
+    const wall = 0.1;
+    const floorY = -h / 2 + 0.12;
+    const wallH = h * 0.72;
+    const floor = this.rbox(tw, wall, depth, inner, 0.02);
+    floor.position.set(0, floorY, -depth / 2 - 0.1);
+    floor.castShadow = false;
+    root.add(floor);
+    const back = this.rbox(tw, wallH, wall, inner, 0.02);
+    back.position.set(0, floorY + wallH / 2, -depth - 0.1);
+    back.castShadow = false;
+    root.add(back);
+    for (const sx of [-1, 1]) {
+      const side = this.rbox(wall, wallH, depth, inner, 0.02);
+      side.position.set((sx * tw) / 2, floorY + wallH / 2, -depth / 2 - 0.1);
+      side.castShadow = false;
+      root.add(side);
+    }
+    this.addDrawerClutter(root, tw, floorY);
+    this.scene.add(root);
+    return { root, closedZ, maxOpen: 2.7, open: 0, target: 0, counted: false, slotY: floorY + 0.3, slotZ: -depth / 2 };
+  }
+
+  // Loose stationery resting in a drawer — the "more items" the critter nestles
+  // among. These ride with the tray (children of root) and aren't grabbed in v1.
+  private addDrawerClutter(root: THREE.Group, tw: number, floorY: number): void {
+    for (let i = 0; i < 3; i++) {
+      const pen = this.cyl(0.05, 0.05, 1.1, this.plastic(PAL.pen[i % PAL.pen.length]!), 8);
+      pen.rotation.z = Math.PI / 2;
+      pen.rotation.y = (Math.random() - 0.5) * 0.6;
+      pen.position.set((Math.random() - 0.5) * (tw - 0.7), floorY + 0.08, -0.55 - i * 0.32);
+      pen.castShadow = false;
+      root.add(pen);
+    }
+    const pad = this.rbox(0.72, 0.14, 0.72, this.matte(0xf2d65a), 0.02);
+    pad.position.set(-tw / 2 + 0.5, floorY + 0.1, -1.75);
+    pad.rotation.y = 0.3;
+    pad.castShadow = false;
+    root.add(pad);
+    const eraser = this.rbox(0.42, 0.16, 0.24, this.matte(0xd77bb0), 0.04);
+    eraser.position.set(tw / 2 - 0.55, floorY + 0.11, -1.5);
+    eraser.rotation.y = -0.4;
+    eraser.castShadow = false;
+    root.add(eraser);
+    for (let i = 0; i < 4; i++) {
+      const clip = this.mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 10, Math.PI * 1.5), this.metal(0xb9c2cc), false);
+      clip.position.set(0.3 + (Math.random() - 0.5) * 0.5, floorY + 0.04, -1.0 + (Math.random() - 0.5) * 0.5);
+      clip.rotation.x = Math.PI / 2 + Math.random();
+      root.add(clip);
+    }
   }
 
   // ---- prop builders (each sets userData.phys) --------------------------
@@ -654,13 +817,15 @@ export class DeskGame {
 
   private buildKeyboard(): THREE.Group {
     const g = new THREE.Group();
-    const base = this.rbox(4.4, 0.22, 1.5, this.plastic(PAL.keyboardBody), 0.08);
-    base.position.y = 0.11;
+    const base = this.rbox(3.9, 0.2, 1.35, this.plastic(PAL.keyboardBody), 0.08);
+    base.position.y = 0.1;
     g.add(base);
     const cols = 12;
     const rows = 4;
-    const kw = 0.28;
-    const gap = 0.07;
+    // Finer caps: the old 0.28 caps read as chunky toy blocks once the camera
+    // came in close. Grid must stay inside the base (12 * (kw+gap) - gap < 3.9).
+    const kw = 0.24;
+    const gap = 0.06;
     const totalW = cols * (kw + gap) - gap;
     const totalD = rows * (kw + gap) - gap;
     const cap = this.plastic(PAL.keycap);
@@ -674,7 +839,7 @@ export class DeskGame {
         this.keyKeys.push(key);
       }
     }
-    g.userData.phys = { hx: 2.2, hy: 0.16, hz: 0.75, mass: 2.5 };
+    g.userData.phys = { hx: 1.95, hy: 0.15, hz: 0.68, mass: 2.5 };
     return g;
   }
 
@@ -696,10 +861,12 @@ export class DeskGame {
     cup.position.y = 0.41;
     g.add(cup);
     PAL.pen.forEach((c, i) => {
-      const pen = this.cyl(0.045, 0.045, 1.25, this.plastic(c), 8);
-      pen.position.set((i - 1.5) * 0.11, 0.95, (i % 2) * 0.08);
-      pen.rotation.z = (i - 1.5) * 0.14;
-      pen.rotation.x = (i % 2 ? 1 : -1) * 0.1;
+      const pen = this.cyl(0.045, 0.045, 1.2, this.plastic(c), 8);
+      // Gentle fan with the base tucked well inside the cup (inner r≈0.28) so no
+      // pencil shaft pierces the ceramic wall on its way down.
+      pen.position.set((i - 1.5) * 0.08, 0.9, (i % 2) * 0.06);
+      pen.rotation.z = (i - 1.5) * 0.09;
+      pen.rotation.x = (i % 2 ? 1 : -1) * 0.07;
       g.add(pen);
     });
     g.userData.phys = {
@@ -716,7 +883,8 @@ export class DeskGame {
     g.add(body);
     const handle = this.mesh(new THREE.TorusGeometry(0.22, 0.06, 10, 20), this.ceramic(PAL.mug));
     handle.position.set(0.42, 0.42, 0);
-    handle.rotation.y = Math.PI / 2;
+    // Loop lies in the X-Y plane so the handle reads as a proper side loop from
+    // the camera (the default torus orientation) — not edge-on toward the lens.
     g.add(handle);
     const coffee = this.cyl(0.34, 0.34, 0.05, this.matte(PAL.coffee));
     coffee.position.y = 0.8;
@@ -742,6 +910,25 @@ export class DeskGame {
     pages.castShadow = false;
     g.add(pages);
     g.userData.phys = { hx: 1.3, hy: 0.17, hz: 0.9, mass: 2.2 };
+    return g;
+  }
+
+  // A settled pile of a few books, flat and slightly askew, welded into one
+  // physics body so there's no inter-book jitter or clipping.
+  private buildBooks(): THREE.Group {
+    const g = new THREE.Group();
+    const layers = [
+      { c: PAL.book2, y: 0.0, ry: 0.06, dx: 0.0, dz: 0.0 },
+      { c: PAL.book1, y: 0.33, ry: -0.1, dx: 0.16, dz: 0.08 },
+      { c: PAL.book3, y: 0.66, ry: 0.03, dx: -0.1, dz: -0.1 },
+    ];
+    for (const l of layers) {
+      const book = this.buildBook(l.c);
+      book.position.set(l.dx, l.y, l.dz);
+      book.rotation.y = l.ry;
+      g.add(book);
+    }
+    g.userData.phys = { hx: 1.45, hy: 0.5, hz: 1.0, mass: 5 };
     return g;
   }
 
@@ -835,8 +1022,9 @@ export class DeskGame {
     const bulb = this.mesh(new THREE.SphereGeometry(0.1, 12, 12), bulbMat, false);
     bulb.position.set(0, 1.42, 0.46);
     g.add(bulb);
-    // Warm pool on the desk, not a flare: modest intensity, short falloff.
-    const light = new THREE.PointLight(0xffcf9a, this.baseLamp, 7.5, 2);
+    // The hero light. It has to reach across the desk (distance) while still
+    // falling off visibly (decay 2) — that visible falloff IS the cosiness.
+    const light = new THREE.PointLight(0xffcf9a, this.baseLamp, 11.5, 2);
     light.position.set(0, 1.25, 0.66);
     g.add(light);
     this.lampLight = light;
@@ -864,7 +1052,7 @@ export class DeskGame {
 
   private buildTissue(): THREE.Group {
     const g = new THREE.Group();
-    const box = this.rbox(1.4, 0.7, 0.95, this.matte(0x6fa8c8), 0.08);
+    const box = this.rbox(1.4, 0.7, 0.95, this.matte(PAL.tissueBox), 0.08);
     box.position.y = 0.35;
     g.add(box);
     const slit = this.rbox(0.7, 0.06, 0.24, this.matte(0x35383e), 0.02);
@@ -879,10 +1067,10 @@ export class DeskGame {
 
   private buildBottle(): THREE.Group {
     const g = new THREE.Group();
-    const body = this.cyl(0.28, 0.3, 1.5, this.plastic(0x5aa0b6), 20);
+    const body = this.cyl(0.28, 0.3, 1.5, this.plastic(PAL.bottle), 20);
     body.position.y = 0.75;
     g.add(body);
-    const cap = this.cyl(0.22, 0.22, 0.32, this.plastic(0x2a5566), 16);
+    const cap = this.cyl(0.22, 0.22, 0.32, this.plastic(PAL.bottleCap), 16);
     cap.position.y = 1.62;
     g.add(cap);
     g.userData.phys = {
@@ -1180,10 +1368,12 @@ export class DeskGame {
     this.state = 'searching';
     this.elapsed = 0;
     this.moves = 0;
+    this.lives = START_LIVES;
     this.moved.clear();
     this.tweens = [];
     this.grabbed = null;
     this.onMoves(0);
+    this.onLives(this.lives);
     this.onStatus('');
     this.clearHint();
     this.drawScreen(clueFor(species));
@@ -1193,12 +1383,21 @@ export class DeskGame {
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
       p.fallen = false;
+      p.righting = false;
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
       p.body.angularVelocity.setZero();
       p.body.position.set(p.homeX, p.homeY, p.homeZ);
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
+    }
+
+    // Slide every drawer shut for a fresh hunt.
+    for (const d of this.drawers) {
+      d.open = 0;
+      d.target = 0;
+      d.counted = false;
+      d.root.position.z = d.closedZ;
     }
 
     // Reset interactive-item state: lamp back on, mug un-spilled, clear puddles.
@@ -1223,12 +1422,23 @@ export class DeskGame {
     this.critter.visible = true;
     this.scene.add(this.critter);
 
-    // Hide behind a tall prop, weighted 70% toward the clue's category.
-    const hideable = this.props.filter((p) => p.canHide);
-    const liked = hideable.filter((p) => p.category === species.likes);
-    const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
-    const spot = pool[Math.floor(Math.random() * pool.length)]!;
-    this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
+    // Search zones scale with rarity: Common = desktop only; Rare adds the top
+    // drawer; Legendary adds both. Rarer critters get more places to be.
+    const drawerZones = species.rarity === 'Legendary' ? this.drawers.length : species.rarity === 'Rare' ? 1 : 0;
+    if (drawerZones > 0 && Math.random() < 0.5) {
+      // Nestle inside a drawer (a child of its root, so it rides the slide). It
+      // stays occluded by the desktop overhang until the drawer is pulled out.
+      const d = this.drawers[Math.floor(Math.random() * drawerZones)]!;
+      this.critter.position.set((Math.random() - 0.5) * 1.2, d.slotY, d.slotZ + (Math.random() - 0.5) * 0.4);
+      d.root.add(this.critter);
+    } else {
+      // Hide behind a tall prop, weighted 70% toward the clue's category.
+      const hideable = this.props.filter((p) => p.canHide);
+      const liked = hideable.filter((p) => p.category === species.likes);
+      const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
+      const spot = pool[Math.floor(Math.random() * pool.length)]!;
+      this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
+    }
   }
 
   private onDown(e: PointerEvent): void {
@@ -1237,22 +1447,31 @@ export class DeskGame {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const targets: THREE.Object3D[] = this.props.map((p) => p.group);
     targets.push(this.critter);
+    for (const d of this.drawers) targets.push(d.root);
+    if (this.deskOccluder) targets.push(this.deskOccluder);
     const hit = this.raycaster.intersectObjects(targets, true)[0];
     if (!hit) return;
     const owner = this.ownerOf(hit.object);
     if (!owner) return;
-    if (owner.userData.kind === 'critter') {
+    const kind = owner.userData.kind;
+    if (kind === 'desk') return; // the desktop only blocks the ray, nothing to grab
+    if (kind === 'critter') {
       this.doCatch();
+      return;
+    }
+    if (kind === 'drawer') {
+      this.toggleDrawer(owner);
       return;
     }
     const prop = this.props.find((p) => p.group === owner);
     if (!prop) return;
+    if (prop.fallen) return; // a prop knocked off the desk stays down — not pickable
     this.grabbed = prop;
+    prop.righting = false;
     prop.body.type = CANNON.Body.KINEMATIC;
     prop.body.wakeUp();
     prop.body.velocity.setZero();
     prop.body.angularVelocity.setZero();
-    prop.body.quaternion.setFromEuler(0, prop.group.rotation.y, 0);
     this.dragPlane.setFromNormalAndCoplanarPoint(UP, new THREE.Vector3(0, DESK_TOP, 0));
     if (this.rayToPlane(e)) {
       this.grabOffX = prop.body.position.x - this.dragPoint.x;
@@ -1265,6 +1484,21 @@ export class DeskGame {
     this.downX = e.clientX;
     this.downY = e.clientY;
     this.dragging = false;
+  }
+
+  // Tap a drawer to slide it open (or shut). Opening one is a rummage move,
+  // counted once — the same currency as shoving a prop aside.
+  private toggleDrawer(root: THREE.Object3D): void {
+    const d = this.drawers.find((x) => x.root === root);
+    if (!d) return;
+    const opening = d.target < 0.5;
+    d.target = opening ? 1 : 0;
+    sfx.rustle();
+    if (opening && !d.counted) {
+      d.counted = true;
+      this.moves += 1;
+      this.onMoves(this.moves);
+    }
   }
 
   // ---- interactive items -------------------------------------------------
@@ -1398,9 +1632,18 @@ export class DeskGame {
   private onUp(e: PointerEvent): void {
     if (this.grabbed) {
       const prop = this.grabbed;
-      prop.body.type = CANNON.Body.DYNAMIC;
-      prop.body.wakeUp();
       this.grabbed = null;
+      // If it isn't back to its upright default yet, keep standing it up on its
+      // own (kinematic) until it gets there; otherwise return it to physics.
+      this.tmpQuat.setFromEuler(0, prop.homeRotY, 0);
+      const q = prop.body.quaternion;
+      const dot = Math.abs(q.x * this.tmpQuat.x + q.y * this.tmpQuat.y + q.z * this.tmpQuat.z + q.w * this.tmpQuat.w);
+      if (dot < 0.9995 && !prop.fallen) {
+        prop.righting = true;
+      } else {
+        prop.body.type = CANNON.Body.DYNAMIC;
+        prop.body.wakeUp();
+      }
       if (this.dragging) {
         sfx.drop();
       } else if (prop.interact) {
@@ -1439,6 +1682,27 @@ export class DeskGame {
     this.onStatus('Gotcha!');
     sfx.catch();
     window.setTimeout(() => this.onCaught(this.species, this.moves, this.elapsed * 1000), 1650);
+  }
+
+  private loseLife(prop: Prop): void {
+    // The prop is left where it fell — it stays down on the floor, not
+    // respawned. Losing it off the desk just costs a life.
+    if (this.grabbed === prop) this.grabbed = null;
+
+    this.lives -= 1;
+    this.onLives(this.lives);
+    if (this.lives <= 0) {
+      this.state = 'idle';
+      sfx.fail();
+      this.onStatus('It slipped away! Resetting…');
+      window.setTimeout(() => this.start(this.species), 1500);
+    } else {
+      sfx.lose();
+      this.onStatus('Careful — keep it on the desk!');
+      window.setTimeout(() => {
+        if (this.state === 'searching') this.onStatus('');
+      }, 1400);
+    }
   }
 
   // ---- helpers -----------------------------------------------------------
@@ -1529,6 +1793,9 @@ export class DeskGame {
       const tz = b.position.z + dz * s;
       b.velocity.set((tx - b.position.x) / dt, 0, (tz - b.position.z) / dt);
       b.angularVelocity.setZero();
+      // Ease the held prop upright toward its default pose rather than snapping.
+      this.tmpQuat.setFromEuler(0, this.grabbed.homeRotY, 0);
+      b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
       held = { b, tx, tz };
     }
 
@@ -1540,20 +1807,59 @@ export class DeskGame {
       held.b.angularVelocity.setZero();
     }
 
-    // Sync meshes. A prop knocked off the desk just falls to the floor and
-    // stays there — no penalty, no respawn.
+    // Stand up any prop righting itself: ease its pose toward the default upright
+    // orientation and desk-top height, then hand it back to physics.
+    for (const p of this.props) {
+      if (!p.righting) continue;
+      const b = p.body;
+      this.tmpQuat.setFromEuler(0, p.homeRotY, 0);
+      b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
+      b.position.y += (DESK_TOP - b.position.y) * Math.min(1, dt * 6);
+      b.velocity.setZero();
+      b.angularVelocity.setZero();
+      const q = b.quaternion;
+      const dot = Math.abs(q.x * this.tmpQuat.x + q.y * this.tmpQuat.y + q.z * this.tmpQuat.z + q.w * this.tmpQuat.w);
+      if (dot > 0.9995) {
+        p.righting = false;
+        b.type = CANNON.Body.DYNAMIC;
+        b.wakeUp();
+      }
+    }
+
+    // Sync meshes. Render from cannon-es' interpolated pose so tumbling props
+    // glide smoothly between fixed physics substeps instead of stepping. A prop
+    // that's grabbed or righting is posed directly above, so read its raw pose.
     for (const p of this.props) {
       const b = p.body;
-      p.group.position.set(b.position.x, b.position.y, b.position.z);
-      p.group.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+      const raw = p === this.grabbed || p.righting;
+      const pos = raw ? b.position : b.interpolatedPosition;
+      const q = raw ? b.quaternion : b.interpolatedQuaternion;
+      p.group.position.set(pos.x, pos.y, pos.z);
+      p.group.quaternion.set(q.x, q.y, q.z, q.w);
+      // Count a fall once — the prop then rests on the floor (stays down).
+      if (!p.fallen && b.position.y < FALL_Y && this.state === 'searching') {
+        p.fallen = true;
+        this.loseLife(p);
+      }
+    }
+
+    // Ease each drawer along its rail toward open/closed. Its contents (and any
+    // critter hiding inside) are children of the root, so they slide with it.
+    for (const d of this.drawers) {
+      d.open += (d.target - d.open) * Math.min(1, dt * 9);
+      d.root.position.z = d.closedZ + d.open * d.maxOpen;
     }
 
     // Lamp switch: ease the room lighting toward the on/off target.
     this.lightLevel += (this.lightTarget - this.lightLevel) * Math.min(1, dt * 6);
     const L = this.lightLevel;
-    this.keyLight.intensity = this.baseKey * (0.14 + 0.86 * L);
-    this.hemiLight.intensity = this.baseHemi * (0.32 + 0.68 * L);
-    this.fillLight.intensity = this.baseFill * (0.25 + 0.75 * L);
+    // The key IS the lamp, so it dies with it (only a sliver left to keep
+    // shadow shapes alive). The cool fill/moon barely dims — with the lamp off,
+    // moonlight + the monitor are all you have, and the critter's emissive eye
+    // glints become the way to find it.
+    this.keyLight.intensity = this.baseKey * (0.04 + 0.96 * L);
+    this.hemiLight.intensity = this.baseHemi * (0.4 + 0.6 * L);
+    this.fillLight.intensity = this.baseFill * (0.7 + 0.3 * L);
     if (this.lampLight) this.lampLight.intensity = this.baseLamp * L;
     if (this.lampBulbMat) this.lampBulbMat.emissiveIntensity = this.baseBulb * L;
 
@@ -1625,12 +1931,12 @@ export class DeskGame {
       this.curX += (this.aimX - this.curX) * k;
       this.curY += (this.aimY - this.curY) * k;
     }
-    this.camera.position.set(this.camBasePos.x + this.curX * 1.8, this.camBasePos.y - this.curY * 0.7, this.camBasePos.z);
-    this.lookMix.set(this.camBaseLook.x + this.curX * 3.4, this.camBaseLook.y + this.curY * 2.0, this.camBaseLook.z);
+    this.camera.position.set(this.camBasePos.x + this.curX * 1.1, this.camBasePos.y - this.curY * 0.5, this.camBasePos.z);
+    this.lookMix.set(this.camBaseLook.x + this.curX * 2.0, this.camBaseLook.y + this.curY * 1.3, this.camBaseLook.z);
     if (this.state === 'found') {
       // Ease in toward the caught critter for the celebration beat.
       const f = easeOutCubic(this.foundT);
-      this.focusCam.set(this.focus.x * 0.55, this.focus.y + 3.4, this.focus.z + 6.2);
+      this.focusCam.set(this.focus.x * 0.55, this.focus.y + 2.4, this.focus.z + 4.6);
       this.camera.position.lerpVectors(this.camera.position, this.focusCam, f * 0.55);
       this.lookMix.lerpVectors(this.lookMix, this.focus, f * 0.75);
     }
@@ -1649,9 +1955,21 @@ export class DeskGame {
     this.composer.setSize(w, h);
     this.camera.aspect = w / h;
     // Portrait phones: widen the FOV and pull back so the desk stays in frame.
+    // Portrait phones must pull back HARD — much further than looks necessary.
+    // This isn't cosmetic: any prop pushed off-frame is a hiding spot the player
+    // can't see or reach, and with the old pull-back 7 of the 13 hideable props
+    // (including BOTH 'green' ones) fell outside a 390x844 frame — so a "green"
+    // clue was unwinnable on a phone. These multipliers are solved so every prop
+    // projects inside the frame with a margin. If you re-space the desk, re-check
+    // it: project each prop and confirm |ndc.x| < 1.
     const narrow = Math.max(0, 1 - this.camera.aspect);
-    this.camera.fov = 44 + narrow * 28;
-    this.camBasePos.set(0, 9.0 + narrow * 1.2, 11.4 + narrow * 5.4);
+    this.camera.fov = 44 + narrow * 33;
+    this.camBasePos.set(0, 5.8 + narrow * 8.5, 8.4 + narrow * 25);
+    // Pulling back for portrait leaves a wide desk floating in a tall frame with
+    // ~38% of the height wasted on empty floor in front of it. Raising the look
+    // target pitches that foreground out of the bottom and fills the top with
+    // the wall/poster instead. Landscape is unaffected (narrow = 0).
+    this.camBaseLook.set(0, 0.55 + narrow * 5, -1.3);
     this.camera.updateProjectionMatrix();
   }
 }

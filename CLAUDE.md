@@ -4,6 +4,37 @@ A cozy hidden-critter game for Reddit's **Games with a Hook** hackathon (Devpost
 deadline **Jul 15 2026**). Built on the official Reddit Devvit Web template, but
 the game is **three.js** (real 3D), not Phaser.
 
+## Night-desk look pass (2026-07-12) — spec in docs/superpowers/specs/
+The scene now commits HARD to "late-night desk lit by one lamp" instead of a
+dim room. Three sources, no fake sun (`addLights()`):
+- **The lamp is the hero.** Its `PointLight` (`baseLamp`, distance 11.5, decay 2)
+  throws the warm pool. Keep the intensity MODEST: it sits inches from the desk,
+  so a high value blows its neighbours to white long before it reaches the far
+  side. Reach comes from `distance`; the far side is the fill's job.
+- **The "key" `DirectionalLight` is not a sun — it's the lamp's shadow-caster.**
+  It sits at the lamp (up/right), is coloured like the bulb, and dies with it
+  (`0.04 + 0.96 * L`), so shadows fall away from the lamp and match its pool.
+  A `PointLight` shadow would be more physical but costs a 6-face cube shadow
+  map — a mobile perf risk we don't need for a fixed camera.
+- **Cool counter-colour** (monitor `PointLight` + window moon `fill`) barely
+  dims with the lamp. The night reads via warm-vs-cool CONTRAST, not brightness
+  — raising ambient to "see better" is exactly what made it murk before. Don't.
+- **Lamp off is now a real tool:** the room genuinely goes dark and the monitor
+  becomes the only light, which is what makes `toggleLamp` + the `dark` clue
+  meaningful (the critter's emissive eye-glints stand out).
+- `palette.ts` is desaturated to sit under warm light (walnut desk, muted books,
+  teal bottle, cream tissue). Albedo reads much brighter once the lamp hits it —
+  when in doubt, go darker.
+
+**Mobile fairness rule (learned the hard way):** keep the props' x-spread tight
+(roughly `|x| <= 6.5`). On a portrait phone the camera must pull back far enough
+to fit the WIDEST prop, so every extra unit of spread shrinks the desk into an
+unreadable strip. Worse, **any prop pushed off-frame is a hiding spot the player
+cannot see or reach** — before this pass, 7 of the 13 `canHide` props (including
+BOTH `green` ones) fell outside a 390x844 frame, so a "green" clue was
+*unwinnable on a phone*. If you re-space the desk, re-verify: project every prop
+and confirm `|ndc.x| < 1` in portrait. Spread depth (z) instead — it's free.
+
 ## Visual style (2026-07-11 upgrade; overhauled same day)
 Cohesive **stylized workstation** (Route A: upgraded in-code, NOT external models
 — user chose this to stay slop-proof). Realistic layout: monitor center (glowing
@@ -59,14 +90,19 @@ strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
 - **Debug**: `game.html?debug` exposes `window.desklings = { game, ui }` for
   playtesting (used to verify the catch flow end-to-end).
 
-## Camera (2026-07-11)
-Not strictly fixed anymore: a **damped parallax that eases toward the cursor**
-(`aimX/aimY` → `curX/curY` in `update()`), on a bigger desk. Roam is **capped** so
-it glimpses but never peeks fully behind cover (would break the rummage), and
-**reduced to 0.35× while dragging** so manipulating objects stays steady. Mobile
-has no hover, so on `pointerType:'touch'` the camera follows the finger during a
-drag and **recenters on release**. Tuning: `camBasePos`/`camBaseLook`, the `*1.8/
-*0.9/*3.4/*1.4` multipliers, and ease rate `dt*4` in `update()`.
+## Camera (2026-07-12)
+Close and low — `camBasePos (0, 5.8, 8.4)`, `camBaseLook (0, 0.55, -1.3)` — so
+the desk surface fills the frame and props read big and tactile. The low angle
+also makes tall props occlude MORE, which serves the hiding.
+
+It's a **damped parallax that eases toward the cursor** (`aimX/aimY` →
+`curX/curY` in `update()`). Roam is **capped** so it glimpses but never peeks
+fully behind cover (would break the rummage), and **frozen while dragging**.
+Mobile has no hover, so on `pointerType:'touch'` the camera follows the finger
+during a drag and **recenters on release**. Because the camera is now close, the
+roam multipliers are deliberately SMALL (`*1.1 / *0.5 / *2.0 / *1.3`) — at this
+distance a little camera travel is a lot of angular sweep, and raising them lets
+the player peek behind cover without moving anything.
 
 ## Physics (2026-07-11, cannon-es — "scoped physics")
 The ~17 props are **cannon-es rigid bodies** (pure JS, no wasm — chosen over Rapier
@@ -79,12 +115,16 @@ shoved, and can be knocked/dragged off the desk. Design:
 - **Grab = kinematic**: on grab the body becomes KINEMATIC and is slid on the desk
   plane at y=`DESK_TOP` (pushes dynamic neighbours); on release → DYNAMIC (settles).
   Drag is clamped to just past the desk edges so you *can* drop things off.
-- **Fallen props (no lives)**: knocking a prop off the desk has **no penalty and
-  no respawn** — a static physics floor at y=-3.7 catches it and it **stays down**
-  there for the rest of the hunt. The old lives/hearts system was removed
-  (2026-07-11) because the 0-lives reset popped everything back up. Each `Prop`
-  stores `homeRotY` (its placement yaw, captured at `register()` time) so `start()`
-  resets orientation from that on a NEW hunt, NOT from the tumbled `group.rotation.y`.
+- **Lives ARE a feature — do not "clean them up".** Knocking a prop off the desk
+  costs a life (`loseLife()`, 3 hearts in the HUD); at 0 the hunt soft-resets.
+  What changed on 2026-07-11 was only the *respawn*: a fallen prop is no longer
+  popped back onto the desk — a static physics floor at y=-3.7 catches it and it
+  **stays down** for the rest of the hunt. (The commit message said "remove the
+  lives system", which is wrong and has already misled one agent into proposing
+  we delete the hearts. The hearts are intentional.) Each `Prop` stores
+  `homeRotY` (its placement yaw, captured at `register()` time) so `start()`
+  resets orientation from that on a NEW hunt, NOT from the tumbled
+  `group.rotation.y`.
 - Critter is **NOT** a physics body — still a non-physics occluder that stays put;
   rummaging the physics props exposes it, then click to catch (raycast).
 - **Monitor collider is narrowed** to its base footprint (`hx:1.2`) so the wide screen
