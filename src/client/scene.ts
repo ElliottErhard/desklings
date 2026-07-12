@@ -78,6 +78,9 @@ export class DeskGame {
   private grabbed: Prop | null = null;
   private readonly tmpQuat = new CANNON.Quaternion();
   private readonly tmpOff = new THREE.Vector3();
+  // Eased hold height of the grabbed prop (body-origin y), so it climbs onto and
+  // off of piles smoothly instead of snapping between levels.
+  private heldY = DESK_TOP;
   private grabOffX = 0;
   private grabOffZ = 0;
   private dragTX = 0;
@@ -651,12 +654,14 @@ export class DeskGame {
     // blew out to pure white. On the shadowed left it stays readable and gives
     // that side a light-toned prop to see by.
     place(this.buildTissue(), -5.8, 1.0, 'paper', true, -0.12);
-    // A short pile of books rendered as ONE rigid body — separate stacked
-    // dynamic bodies jitter and shove through each other. The whole pile tumbles
-    // together when knocked and stays where it lands. It's a hide spot.
-    // NB: books are WIDE (hx 1.45) — the canister has to clear that, not just
+    // A REAL stack: three separately-simulated books you excavate one at a time
+    // (it used to be one welded body — a pile you could only shove as a lump).
+    // NB: books are WIDE (hx 1.3) — the canister has to clear that, not just
     // clear the book's centre, or the two start interpenetrating and shove apart.
-    place(this.buildBooks(), -4.4, -1.1, 'paper', true, 0.06);
+    const BOOK_H = 0.34;
+    place(this.buildBook(PAL.book2), -4.4, -1.1, 'paper', true, 0.06, DESK_TOP);
+    place(this.buildBook(PAL.book1), -4.26, -1.02, 'paper', true, -0.1, DESK_TOP + BOOK_H);
+    place(this.buildBook(PAL.book3), -4.5, -1.2, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
     place(this.buildCanister(), -6.5, -2.2, 'dark', true);
     const lamp = place(this.buildLamp(), 5.9, -2.0, 'warm', true, -0.35);
     lamp.interact = () => this.toggleLamp();
@@ -836,24 +841,6 @@ export class DeskGame {
     return g;
   }
 
-  // A settled pile of a few books, flat and slightly askew, welded into one
-  // physics body so there's no inter-book jitter or clipping.
-  private buildBooks(): THREE.Group {
-    const g = new THREE.Group();
-    const layers = [
-      { c: PAL.book2, y: 0.0, ry: 0.06, dx: 0.0, dz: 0.0 },
-      { c: PAL.book1, y: 0.33, ry: -0.1, dx: 0.16, dz: 0.08 },
-      { c: PAL.book3, y: 0.66, ry: 0.03, dx: -0.1, dz: -0.1 },
-    ];
-    for (const l of layers) {
-      const book = this.buildBook(l.c);
-      book.position.set(l.dx, l.y, l.dz);
-      book.rotation.y = l.ry;
-      g.add(book);
-    }
-    g.userData.phys = { hx: 1.45, hy: 0.5, hz: 1.0, mass: 5 };
-    return g;
-  }
 
   private buildPapers(): THREE.Group {
     const g = new THREE.Group();
@@ -1373,6 +1360,9 @@ export class DeskGame {
     prop.body.wakeUp();
     prop.body.velocity.setZero();
     prop.body.angularVelocity.setZero();
+    // Start the eased hold height where the prop already is, so picking something
+    // up off a pile doesn't yank it down to the desk on the first frame.
+    this.heldY = prop.body.position.y;
     this.dragPlane.setFromNormalAndCoplanarPoint(UP, new THREE.Vector3(0, DESK_TOP, 0));
     if (this.rayToPlane(e)) {
       this.grabOffX = prop.body.position.x - this.dragPoint.x;
@@ -1481,6 +1471,35 @@ export class DeskGame {
     this.scene.add(puff);
     this.tweens.push({ target: puff.position, fromX: sx, fromY: at.y + 0.85, fromZ: sz, toX: sx + (Math.random() - 0.5) * 0.3, toY: at.y + 1.9, toZ: sz, t: 0, dur: 1.7, ease: easeOutCubic });
     this.tweens.push({ target: puff.scale, fromX: 1, fromY: 1, fromZ: 1, toX: 0.05, toY: 0.05, toZ: 0.05, t: 0, dur: 1.7, ease: easeOutCubic, onDone: () => this.scene.remove(puff) });
+  }
+
+  // The height of the highest surface beneath a held prop — the desk, or the top
+  // of another prop (so it can be carried over piles and set down on them).
+  //
+  // Samples the prop's FOOTPRINT (centre + four corners), not just its centre:
+  // a wide prop like a book, dragged half-on a pile, would otherwise balance on
+  // whatever single point the centre ray happened to hit and sink through the
+  // pile's edge. The max across the samples is the surface it should rest on.
+  private supportHeight(prop: Prop, tx: number, tz: number): number {
+    const from = new CANNON.Vec3();
+    const to = new CANNON.Vec3();
+    const spec = prop.group.userData.phys as PhysSpec | undefined;
+    const hx = spec ? spec.hx * 0.8 : 0.2;
+    const hz = spec ? spec.hz * 0.8 : 0.2;
+    let best = DESK_TOP;
+    for (const [ox, oz] of [[0, 0], [hx, hz], [-hx, hz], [hx, -hz], [-hx, -hz]] as const) {
+      from.set(tx + ox, 12, tz + oz);
+      to.set(tx + ox, -6, tz + oz);
+      // raycastAll, not raycastClosest: the closest hit from above is the held
+      // prop ITSELF (it's at the target), which would mask whatever it's being
+      // carried over. Take the highest hit that isn't the prop in hand.
+      this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
+        if (res.body && res.body !== prop.body && res.hitPointWorld.y > best) {
+          best = res.hitPointWorld.y;
+        }
+      });
+    }
+    return best;
   }
 
   // Body up-axis · world up (1 = upright, <0.4 = tipped over).
@@ -1662,7 +1681,7 @@ export class DeskGame {
     // force. Then, after the step, snap it back onto its exact bounded target so
     // the object in your hand renders dead-steady (no shake). Speed is bounded
     // so fast flicks don't tunnel through neighbours.
-    let held: { b: CANNON.Body; tx: number; tz: number; hy: number } | null = null;
+    let held: { b: CANNON.Body; tx: number; tz: number; y: number } | null = null;
     if (this.grabbed && dt > 0) {
       const b = this.grabbed.body;
       const dx = this.dragTX - b.position.x;
@@ -1677,15 +1696,20 @@ export class DeskGame {
       // Ease the held prop upright toward its default pose rather than snapping.
       this.tmpQuat.setFromEuler(0, this.grabbed.homeRotY, 0);
       b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
-      held = { b, tx, tz, hy: this.grabbed.hy };
+      // Ride at the height of whatever is UNDER the drag target, not at a fixed
+      // desk-plane height. This is what makes piles work: you can lift a prop off
+      // a stack, carry it over other props instead of plowing through them, and
+      // set it down on top of a stack. Eased (not snapped) so it climbs smoothly.
+      const supportY = this.supportHeight(this.grabbed, tx, tz);
+      const wantY = supportY + this.grabbed.hy;
+      this.heldY += (wantY - this.heldY) * Math.min(1, dt * 12);
+      held = { b, tx, tz, y: this.heldY };
     }
 
     this.world.step(1 / 60, dt, 3);
 
     if (held) {
-      // Body origin is the prop's centre, so a prop resting ON the desk has its
-      // origin one half-height above the surface.
-      held.b.position.set(held.tx, DESK_TOP + held.hy, held.tz);
+      held.b.position.set(held.tx, held.y, held.tz);
       held.b.velocity.setZero();
       held.b.angularVelocity.setZero();
     }
