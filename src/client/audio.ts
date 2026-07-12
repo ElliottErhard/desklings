@@ -87,6 +87,30 @@ class Sfx {
     this.tone(196, 0.55, 0.15, 'sawtooth', 0.22, 98);
   }
 
+  // Light-switch click.
+  click(): void {
+    this.tone(1500, 0.05, 0.12, 'square');
+    this.noise(0.03, 2600, 1, 0.08, 'highpass');
+  }
+
+  // Phone vibrate against the desk.
+  buzz(): void {
+    this.tone(70, 0.28, 0.14, 'square', 0, 60);
+    this.tone(140, 0.28, 0.06, 'triangle');
+  }
+
+  // Soft UI blip (monitor tap).
+  blip(): void {
+    this.tone(880, 0.12, 0.1, 'sine');
+    this.tone(1320, 0.12, 0.05, 'sine', 0.05);
+  }
+
+  // Wet splash for a coffee spill.
+  splash(): void {
+    this.noise(0.35, 900, 0.7, 0.14, 'lowpass');
+    this.noise(0.25, 2400, 0.8, 0.06, 'bandpass');
+  }
+
   // ---- internals -----------------------------------------------------------
 
   // Very quiet room tone: low filtered noise + a faint mains-ish hum.

@@ -28,7 +28,7 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean };
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
 type Drawer = { group: THREE.Group; open: boolean; counted: boolean; closedZ: number; openZ: number; cavity: THREE.Vector3; hides: boolean };
 
 const START_LIVES = 3;
@@ -76,6 +76,33 @@ export class DeskGame {
   private grabOffZ = 0;
   private dragTX = 0;
   private dragTZ = 0;
+  // Tap-vs-drag: a quick tap "uses" an interactive item; a drag rummages it.
+  private downX = 0;
+  private downY = 0;
+  private dragging = false;
+
+  // Interactive-item + juice state.
+  private keyLight!: THREE.DirectionalLight;
+  private hemiLight!: THREE.HemisphereLight;
+  private fillLight!: THREE.DirectionalLight;
+  private lampLight: THREE.PointLight | null = null;
+  private lampBulbMat: THREE.MeshStandardMaterial | null = null;
+  private lampOn = true;
+  private lightLevel = 1;
+  private lightTarget = 1;
+  private readonly baseKey = 2.1;
+  private readonly baseHemi = 0.6;
+  private readonly baseFill = 0.35;
+  private readonly baseLamp = 4.2;
+  private readonly baseBulb = 0.16;
+  private phoneCanvas: HTMLCanvasElement | null = null;
+  private phoneTex: THREE.CanvasTexture | null = null;
+  private screenMat: THREE.MeshStandardMaterial | null = null;
+  private screenPulse = 0;
+  private mugProp: Prop | null = null;
+  private mugSpilled = false;
+  private steamT = 0;
+  private ephemera: THREE.Object3D[] = [];
 
   private critter!: THREE.Group;
   private critterBody: THREE.Mesh | null = null;
@@ -209,8 +236,9 @@ export class DeskGame {
   }
 
   private addLights(): void {
-    this.scene.add(new THREE.HemisphereLight(0x9aa6c0, 0x2a2018, 0.6));
-    const key = new THREE.DirectionalLight(0xfff2dd, 2.1);
+    this.hemiLight = new THREE.HemisphereLight(0x9aa6c0, 0x2a2018, this.baseHemi);
+    this.scene.add(this.hemiLight);
+    const key = new THREE.DirectionalLight(0xfff2dd, this.baseKey);
     key.position.set(6, 13, 8);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
@@ -224,9 +252,11 @@ export class DeskGame {
     key.shadow.camera.top = s;
     key.shadow.camera.bottom = -s;
     this.scene.add(key);
-    const fill = new THREE.DirectionalLight(0x8aa0c0, 0.35);
+    this.keyLight = key;
+    const fill = new THREE.DirectionalLight(0x8aa0c0, this.baseFill);
     fill.position.set(-8, 5, 6);
     this.scene.add(fill);
+    this.fillLight = fill;
     const screenLight = new THREE.PointLight(0x6fb0d0, 6, 10, 2);
     screenLight.position.set(0, 2.2, 0.5);
     this.scene.add(screenLight);
@@ -544,7 +574,7 @@ export class DeskGame {
 
   // Create a dynamic body for a prop and wire it to its visual group. baseY lets
   // a prop start (and reset) above the desk — used for stacked props like books.
-  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): void {
+  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): Prop {
     const phys = group.userData.phys as PhysSpec;
     const x = group.position.x;
     const z = group.position.z;
@@ -570,6 +600,7 @@ export class DeskGame {
     const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
+    return prop;
   }
 
   private buildDesk(): void {
@@ -597,22 +628,24 @@ export class DeskGame {
       }
     }
 
-    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y = DESK_TOP) => {
+    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y = DESK_TOP): Prop => {
       g.position.set(x, y, z);
       g.rotation.y = ry;
-      this.register(g, 'clutter', cat, canHide, y);
+      return this.register(g, 'clutter', cat, canHide, y);
     };
     // Staggered depth pockets (not one tidy back row) — better hiding spots.
     // canHide per category: tech=monitor,speaker · dark=frame,headphones,canister
     // · paper=books,penholder,tissue · warm=mug,lamp,bottle · green=plant,cactus.
-    place(this.buildMonitor(), 0, -2.2, 'tech', true);
+    const monitor = place(this.buildMonitor(), 0, -2.2, 'tech', true);
+    monitor.interact = () => this.tapMonitor();
     place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
     place(this.buildMouse(), 2.9, 1.55, 'tech', false, -0.15);
-    place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
+    const phone = place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
+    phone.interact = () => this.buzzPhone(phone);
     place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
     place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
-    place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
+    this.mugProp = place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
     place(this.buildBottle(), 4.5, 0.7, 'warm', true);
     place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
     // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
@@ -621,7 +654,8 @@ export class DeskGame {
       place(this.buildBook(c), -5.0, -1.1, 'paper', i === 0, (i - 1) * 0.05, DESK_TOP + i * 0.34);
     });
     place(this.buildCanister(), -6.9, -2.2, 'dark', true);
-    place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
+    const lamp = place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
+    lamp.interact = () => this.toggleLamp();
     place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
     place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
     place(this.buildPlant(), 5.0, -2.55, 'green', true);
@@ -660,6 +694,7 @@ export class DeskGame {
       emissiveIntensity: 0.62,
       roughness: 0.35,
     });
+    this.screenMat = screenMat;
     this.drawScreen('Something rustled in here…');
     const screen = this.mesh(new THREE.PlaneGeometry(4.9, 2.7), screenMat, false);
     screen.position.set(0, 2.35, 0.17);
@@ -844,13 +879,16 @@ export class DeskGame {
     shade.position.set(0, 1.55, 0.35);
     shade.rotation.x = 0.7;
     g.add(shade);
-    const bulb = this.mesh(new THREE.SphereGeometry(0.1, 12, 12), this.glow(PAL.bulb, 0.16), false);
+    const bulbMat = this.glow(PAL.bulb, this.baseBulb);
+    this.lampBulbMat = bulbMat;
+    const bulb = this.mesh(new THREE.SphereGeometry(0.1, 12, 12), bulbMat, false);
     bulb.position.set(0, 1.42, 0.46);
     g.add(bulb);
     // Warm pool on the desk, not a flare: modest intensity, short falloff.
-    const light = new THREE.PointLight(0xffcf9a, 4.2, 7.5, 2);
+    const light = new THREE.PointLight(0xffcf9a, this.baseLamp, 7.5, 2);
     light.position.set(0, 1.25, 0.66);
     g.add(light);
+    this.lampLight = light;
     g.userData.phys = { hx: 0.55, hy: 0.95, hz: 0.6, mass: 3 };
     return g;
   }
@@ -970,12 +1008,82 @@ export class DeskGame {
     const body = this.rbox(0.72, 0.09, 1.45, this.plastic(0x1c1f24), 0.07);
     body.position.y = 0.05;
     g.add(body);
-    const screen = this.mesh(new THREE.PlaneGeometry(0.62, 1.32), this.glow(0x2a3a4a, 0.25), false);
+    this.phoneCanvas = document.createElement('canvas');
+    this.phoneCanvas.width = 128;
+    this.phoneCanvas.height = 256;
+    this.phoneTex = new THREE.CanvasTexture(this.phoneCanvas);
+    this.phoneTex.colorSpace = THREE.SRGBColorSpace;
+    const screenMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: this.phoneTex, emissiveIntensity: 0.3, roughness: 0.3 });
+    this.drawPhone(null);
+    const screen = this.mesh(new THREE.PlaneGeometry(0.62, 1.32), screenMat, false);
     screen.rotation.x = -Math.PI / 2;
     screen.position.set(0, 0.1, 0);
     g.add(screen);
     g.userData.phys = { hx: 0.38, hy: 0.07, hz: 0.74, mass: 0.5 };
     return g;
+  }
+
+  // Draw the phone's lock screen; pass a notification string to show a banner.
+  private drawPhone(notif: string | null): void {
+    const c = this.phoneCanvas;
+    if (!c || !this.phoneTex) return;
+    const x = c.getContext('2d')!;
+    const g = x.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, '#243048');
+    g.addColorStop(1, '#14202f');
+    x.fillStyle = g;
+    x.fillRect(0, 0, 128, 256);
+    x.fillStyle = '#e8eef8';
+    x.textAlign = 'center';
+    x.font = 'bold 34px "Segoe UI", sans-serif';
+    x.fillText('9:41', 64, 54);
+    x.font = '12px "Segoe UI", sans-serif';
+    x.fillStyle = '#aeb8c8';
+    x.fillText('Tuesday, July 11', 64, 74);
+    if (notif) {
+      x.fillStyle = 'rgba(240,244,250,0.95)';
+      this.roundRect(x, 10, 100, 108, 54, 12);
+      x.fill();
+      x.fillStyle = '#7a5cd0';
+      x.beginPath();
+      x.arc(28, 118, 10, 0, Math.PI * 2);
+      x.fill();
+      x.fillStyle = '#fff';
+      x.font = '11px "Segoe UI", sans-serif';
+      x.fillText('🐛', 28, 122);
+      x.fillStyle = '#2a2f3a';
+      x.textAlign = 'left';
+      x.font = 'bold 11px "Segoe UI", sans-serif';
+      x.fillText('Desklings', 44, 116);
+      x.font = '11px "Segoe UI", sans-serif';
+      // Wrap the notification to two short lines.
+      const words = notif.split(' ');
+      let line = '';
+      let ly = 132;
+      for (const w of words) {
+        const test = line ? `${line} ${w}` : w;
+        if (x.measureText(test).width > 68 && line) {
+          x.fillText(line, 44, ly);
+          ly += 13;
+          line = w;
+        } else {
+          line = test;
+        }
+      }
+      if (line) x.fillText(line, 44, ly);
+      x.textAlign = 'center';
+    }
+    this.phoneTex.needsUpdate = true;
+  }
+
+  private roundRect(x: CanvasRenderingContext2D, px: number, py: number, w: number, h: number, r: number): void {
+    x.beginPath();
+    x.moveTo(px + r, py);
+    x.arcTo(px + w, py, px + w, py + h, r);
+    x.arcTo(px + w, py + h, px, py + h, r);
+    x.arcTo(px, py + h, px, py, r);
+    x.arcTo(px, py, px + w, py, r);
+    x.closePath();
   }
 
   private buildCritter(color: number, shade: number, id = ''): THREE.Group {
@@ -1149,6 +1257,15 @@ export class DeskGame {
       d.group.position.z = d.closedZ;
     }
 
+    // Reset interactive-item state: lamp back on, mug un-spilled, clear puddles.
+    this.lampOn = true;
+    this.lightTarget = 1;
+    this.mugSpilled = false;
+    this.steamT = 0;
+    for (const obj of this.ephemera) obj.removeFromParent();
+    this.ephemera = [];
+    if (this.phoneCanvas) this.drawPhone(null);
+
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
     this.hintDelay = diff.hint;
@@ -1219,12 +1336,11 @@ export class DeskGame {
     }
     this.dragTX = prop.body.position.x;
     this.dragTZ = prop.body.position.z;
-    if (!this.moved.has(prop)) {
-      this.moved.add(prop);
-      this.moves += 1;
-      this.onMoves(this.moves);
-    }
-    sfx.grab();
+    // Defer counting a move until this actually becomes a drag (onMove), so a
+    // tap that only "uses" an interactive item doesn't cost a rummage move.
+    this.downX = e.clientX;
+    this.downY = e.clientY;
+    this.dragging = false;
   }
 
   // Slide a drawer open/closed. Opening one counts as a move (like shifting a
@@ -1242,6 +1358,61 @@ export class DeskGame {
     }
   }
 
+  // ---- interactive items -------------------------------------------------
+
+  // Desk lamp = a light switch. Off → the room dims to moonlight and the
+  // critter's emissive eye-glints stand out in the shadows.
+  private toggleLamp(): void {
+    this.lampOn = !this.lampOn;
+    this.lightTarget = this.lampOn ? 1 : 0;
+    sfx.click();
+  }
+
+  // Tap the phone → it lights up with a (silly) notification and buzzes.
+  private buzzPhone(prop: Prop): void {
+    const notifs = ['did you eat today?', '1 new deskling nearby 👀', 'Battery: 1% 🔋', 'ur streak misses u', 'Meeting in 2 min', 'wyd', 'Mom: call me back'];
+    this.drawPhone(notifs[Math.floor(Math.random() * notifs.length)]!);
+    sfx.buzz();
+    prop.body.wakeUp();
+    prop.body.velocity.set((Math.random() - 0.5) * 1.0, 1.3, (Math.random() - 0.5) * 1.0);
+    prop.body.angularVelocity.set(0, (Math.random() - 0.5) * 7, 0);
+  }
+
+  // Tap the monitor → the screen flares brighter for a moment, with a blip.
+  private tapMonitor(): void {
+    this.screenPulse = 0.5;
+    sfx.blip();
+  }
+
+  // Coffee spills into a spreading puddle when the mug tips over.
+  private spillMug(at: CANNON.Vec3): void {
+    const puddle = this.mesh(new THREE.CircleGeometry(0.75, 24), new THREE.MeshStandardMaterial({ color: PAL.coffee, roughness: 0.15, metalness: 0.1 }), false);
+    puddle.rotation.x = -Math.PI / 2;
+    puddle.position.set(at.x, DESK_TOP + 0.02, at.z);
+    puddle.scale.setScalar(0.1);
+    this.scene.add(puddle);
+    this.ephemera.push(puddle);
+    this.tweens.push({ target: puddle.scale, fromX: 0.1, fromY: 0.1, fromZ: 0.1, toX: 1, toY: 1, toZ: 1, t: 0, dur: 0.7, ease: easeOutCubic });
+    sfx.splash();
+  }
+
+  // A little wisp of steam rising off the coffee.
+  private spawnSteam(at: CANNON.Vec3): void {
+    const sx = at.x + (Math.random() - 0.5) * 0.24;
+    const sz = at.z + (Math.random() - 0.5) * 0.24;
+    const puff = this.mesh(new THREE.SphereGeometry(0.12, 8, 8), new THREE.MeshBasicMaterial({ color: 0xf4efe6, transparent: true, opacity: 0.16, depthWrite: false }), false);
+    puff.position.set(sx, at.y + 0.85, sz);
+    this.scene.add(puff);
+    this.tweens.push({ target: puff.position, fromX: sx, fromY: at.y + 0.85, fromZ: sz, toX: sx + (Math.random() - 0.5) * 0.3, toY: at.y + 1.9, toZ: sz, t: 0, dur: 1.7, ease: easeOutCubic });
+    this.tweens.push({ target: puff.scale, fromX: 1, fromY: 1, fromZ: 1, toX: 0.05, toY: 0.05, toZ: 0.05, t: 0, dur: 1.7, ease: easeOutCubic, onDone: () => this.scene.remove(puff) });
+  }
+
+  // Body up-axis · world up (1 = upright, <0.4 = tipped over).
+  private uprightness(b: CANNON.Body): number {
+    const q = b.quaternion;
+    return 1 - 2 * (q.x * q.x + q.z * q.z);
+  }
+
   private onMove(e: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.aimX = clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
@@ -1249,6 +1420,17 @@ export class DeskGame {
 
     const prop = this.grabbed;
     if (!prop || this.state !== 'searching') return;
+    if (!this.dragging) {
+      // Below the threshold it's still a potential tap — don't move it yet.
+      if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < 7) return;
+      this.dragging = true;
+      if (!this.moved.has(prop)) {
+        this.moved.add(prop);
+        this.moves += 1;
+        this.onMoves(this.moves);
+      }
+      sfx.grab();
+    }
     if (!this.rayToPlane(e)) return;
     // Allow dragging slightly past the desk edges — release it there and it
     // falls off (costing a life). Normal centre rummaging stays safe. The body
@@ -1259,10 +1441,16 @@ export class DeskGame {
 
   private onUp(e: PointerEvent): void {
     if (this.grabbed) {
-      this.grabbed.body.type = CANNON.Body.DYNAMIC;
-      this.grabbed.body.wakeUp();
+      const prop = this.grabbed;
+      prop.body.type = CANNON.Body.DYNAMIC;
+      prop.body.wakeUp();
       this.grabbed = null;
-      sfx.drop();
+      if (this.dragging) {
+        sfx.drop();
+      } else if (prop.interact) {
+        // A tap on an interactive item: use it (no move counted).
+        prop.interact();
+      }
     }
     if (e.pointerType === 'touch') {
       this.aimX = 0;
@@ -1426,6 +1614,38 @@ export class DeskGame {
       if (!p.fallen && b.position.y < FALL_Y && this.state === 'searching') {
         p.fallen = true;
         this.loseLife(p);
+      }
+    }
+
+    // Lamp switch: ease the room lighting toward the on/off target.
+    this.lightLevel += (this.lightTarget - this.lightLevel) * Math.min(1, dt * 6);
+    const L = this.lightLevel;
+    this.keyLight.intensity = this.baseKey * (0.14 + 0.86 * L);
+    this.hemiLight.intensity = this.baseHemi * (0.32 + 0.68 * L);
+    this.fillLight.intensity = this.baseFill * (0.25 + 0.75 * L);
+    if (this.lampLight) this.lampLight.intensity = this.baseLamp * L;
+    if (this.lampBulbMat) this.lampBulbMat.emissiveIntensity = this.baseBulb * L;
+
+    // Monitor tap: a brief brightness flare.
+    if (this.screenPulse > 0 && this.screenMat) {
+      this.screenPulse = Math.max(0, this.screenPulse - dt);
+      this.screenMat.emissiveIntensity = 0.62 + this.screenPulse * 1.4;
+    }
+
+    // Mug: spills a coffee puddle when tipped; steams gently while upright.
+    if (this.mugProp && this.state === 'searching') {
+      const b = this.mugProp.body;
+      const up = this.uprightness(b);
+      if (!this.mugSpilled && up < 0.4) {
+        this.mugSpilled = true;
+        this.spillMug(b.position);
+      }
+      if (!this.mugSpilled && up > 0.8) {
+        this.steamT -= dt;
+        if (this.steamT <= 0) {
+          this.steamT = 0.5;
+          this.spawnSteam(b.position);
+        }
       }
     }
 

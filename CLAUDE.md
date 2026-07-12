@@ -131,6 +131,24 @@ parents the critter to the drawer group (`hides:true`, category `'dark'`);
 Verified: closed → ray hits desk/occluded (hidden); open → ray hits critter
 (catchable), pulled to z≈3.94.
 
+## Interactive items + juice (2026-07-11)
+Items aren't just draggable clutter now — some can be **used**, and several react.
+- **Tap vs drag** (`onDown`/`onMove`/`onUp`): a grab no longer counts a move
+  immediately. `onMove` promotes it to a drag (and counts the move) only past a
+  7px threshold; `onUp` under threshold = a **tap** → calls `prop.interact?.()`.
+  So a tap that moves nothing costs 0 moves (fairer), and taps "use" items.
+  `register()`/`place()` now return the `Prop` so specific ones get an `interact`.
+- **Lamp = light switch** (`toggleLamp`): eases `lightLevel` 1↔0 in `update()`,
+  scaling key/hemi/fill/lamp intensities. Off → moody dark where the critter's
+  **emissive eye-glints stand out** (great for the "dark" clue). Light refs +
+  base intensities are fields; `start()` resets the lamp on.
+- **Phone = notification** (`buzzPhone` + `drawPhone` CanvasTexture screen): tap
+  shows a random silly notif + buzz sound + a little hop/spin.
+- **Monitor = tap flare** (`tapMonitor`): brief `screenPulse` brightness bump + blip.
+- **Mug** (`update` via `uprightness`): tips over → `spillMug` spreads a coffee
+  puddle (tracked in `ephemera`, cleared on `start()`); upright → `spawnSteam`
+  wisps every 0.5s. New SFX in audio.ts: `click/buzz/blip/splash`.
+
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
 everyone hunts the same **daily trio** (date-seeded); a one-line **clue** hints
