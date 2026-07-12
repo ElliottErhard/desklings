@@ -34,11 +34,14 @@ export type JournalView = {
   newBest: boolean;
 };
 
-// Fewest-moves bragging titles.
+// Flavour titles, NOT a ranking — the desk is meant to be dug through, so these
+// are tuned for real rummaging (a dense hunt runs ~8-20 moves). They used to top
+// out at "Eagle-eyed <= 2 moves", which told the player not to touch the physics
+// toy the whole game is built around.
 export function ratingFor(moves: number): string {
-  if (moves <= 2) return 'Eagle-eyed';
-  if (moves <= 4) return 'Sharp';
-  if (moves <= 8) return 'Thorough';
+  if (moves <= 5) return 'Eagle-eyed';
+  if (moves <= 12) return 'Sharp';
+  if (moves <= 22) return 'Thorough';
   return 'Demolition crew';
 }
 
@@ -47,7 +50,7 @@ export type UI = {
   startHud: (clue: string) => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
-  setLives: (n: number) => void;
+  setLives: (n: number, max: number) => void;
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
   showCoach: () => void;
@@ -132,10 +135,9 @@ export function createUI(): UI {
     setTimer(ms) {
       timer.textContent = fmt(ms);
     },
-    setLives(n) {
-      const total = 3;
+    setLives(n, max) {
       let html = '';
-      for (let i = 0; i < total; i++) html += `<span class="heart ${i < n ? '' : 'empty'}">♥</span>`;
+      for (let i = 0; i < max; i++) html += `<span class="heart ${i < n ? '' : 'empty'}">♥</span>`;
       lives.innerHTML = html;
     },
     setStatus(msg) {
@@ -150,11 +152,13 @@ export function createUI(): UI {
       hide(hud);
       const sp = view.species;
       const isCommon = sp.rarity === 'Common';
+      // No leaderboard in this iteration (deliberate): ranking players on fewest
+      // moves told them not to rummage, which is the whole game. Scoring is
+      // personal now — your time, your best, your streak, your Dex.
       const community = view.practice
         ? ''
         : isCommon
-          ? `<div class="community">You beat <b>${view.beatPct}%</b> of today's hunters · avg ${view.avgMoves} moves · ${view.playedCount.toLocaleString()} played</div>
-             <div class="streak-big">🔥 ${view.streak}-day streak</div>`
+          ? `<div class="streak-big">🔥 ${view.streak}-day streak</div>`
           : `<div class="community">A <b style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toLowerCase()}</b> catch — into the Dex it goes.</div>`;
       const rating = ratingFor(view.moves);
       const bestLine = view.practice
@@ -164,8 +168,7 @@ export function createUI(): UI {
           : view.best
             ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
             : '';
-      const brag = isCommon && !view.practice ? ` Beat ${view.beatPct}% of hunters.` : '';
-      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${movesLabel(view.moves)} (${fmt(view.ms)}) — ${rating}.${brag} ${view.streak}-day streak.`;
+      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.`;
       const footer = view.practice
         ? `<button id="again-btn">Back to the desk</button>`
         : `<button id="share-btn">Copy result</button>

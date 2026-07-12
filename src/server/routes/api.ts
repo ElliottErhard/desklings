@@ -101,17 +101,16 @@ api.post('/solve', async (c) => {
   }
 
   let nextStreak = streak.count;
-  let beat = 0;
-  let avg = payload.moves;
-  let count = await redis.zCard(`day:${day}`);
+  const beat = 0;
+  const avg = payload.moves;
+  const count = await redis.zCard(`day:${day}`);
   if (isCommon) {
-    // The Common hunt drives the shared leaderboard + streak.
-    await redis.zAdd(`day:${day}`, { member: u, score: payload.moves });
-    const sum = await redis.incrBy(`sum:${day}`, payload.moves);
-    count = await redis.zCard(`day:${day}`);
-    const rank = (await redis.zRank(`day:${day}`, u)) ?? 0;
-    beat = beatPct(rank, count);
-    avg = count > 0 ? Math.round(sum / count) : payload.moves;
+    // NO LEADERBOARD in this iteration (deliberate). We used to rank the day on
+    // `score: payload.moves` — i.e. the winner was whoever touched the desk
+    // LEAST, which is the exact opposite of what a rummaging game should reward.
+    // The Common hunt still drives the streak. The `day:*` sorted set is simply
+    // no longer written; the read paths above tolerate it being empty, so
+    // ranking can be switched back on later by restoring the zAdd.
     const yesterday = dayKey(new Date(Date.now() - 86400000));
     nextStreak = streak.lastDay === yesterday ? streak.count + 1 : 1;
     await redis.set(`streak:${u}`, JSON.stringify({ lastDay: day, count: nextStreak }));

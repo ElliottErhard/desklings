@@ -6,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { PAL } from './palette';
-import { Category, clueFor, Rarity, Species } from './critters';
+import { Category, clueFor, Rarity, Region, Species } from './critters';
 import { sfx } from './audio';
 
 type Ease = (t: number) => number;
@@ -31,15 +31,53 @@ type SpotKind = 'clutter';
 // `hy` is the prop's half-height. The BODY origin sits at the prop's centre (so
 // the centre of mass is in the middle and it topples honestly), while the VISUAL
 // group's origin is at its base — hence every mesh sync offsets down by hy.
-type Prop = { group: THREE.Group; body: CANNON.Body; hy: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
+// hx/hy/hz are the prop's half-extents, copied off its PhysSpec at registration.
+// They must live HERE, not on group.userData: register() overwrites userData with
+// {kind, category}, so userData.phys is gone by the time anything wants to read it.
+type Prop = { group: THREE.Group; body: CANNON.Body; hx: number; hy: number; hz: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; region: Region; tint: number; fallen: boolean; interact?: () => void };
 
-const START_LIVES = 3;
+// Which third of the desk a prop lives in — the clue names one of these, so the
+// player rummages a neighbourhood rather than checking two named objects.
+function regionOf(x: number): Region {
+  if (x < -2.2) return 'left';
+  if (x > 2.2) return 'right';
+  return 'middle';
+}
+
+// The colour of a prop's biggest mesh — what the critter tints toward when it
+// hides on/behind it, so it reads as part of the clutter rather than a sticker.
+function dominantColor(group: THREE.Group): number {
+  let best = 0;
+  let color = 0x8a7f6d;
+  group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const mat = m.material as THREE.MeshStandardMaterial;
+    if (!mat || !mat.color) return;
+    m.geometry.computeBoundingSphere();
+    const r = m.geometry.boundingSphere ? m.geometry.boundingSphere.radius : 0;
+    if (r > best) {
+      best = r;
+      color = mat.color.getHex();
+    }
+  });
+  return color;
+}
+
+// The desk is far more crowded now, so props tumble off the edge much more often
+// through no real fault of the player. 3 hearts evaporated; 5 keeps the stakes
+// without punishing you for using the physics the game is built around.
+const START_LIVES = 5;
 const DESK_TOP = 0.25;
+// How far the critter's colour blends toward whatever it's hiding on. Partial on
+// purpose: a full match is invisible, not camouflaged. If hunts start feeling
+// unfair, turn THIS down first — it's the cheapest difficulty dial.
+const CAMO_MIX = 0.45;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
 const DIFF: Record<Rarity, { scale: number; hint: number }> = {
-  Common: { scale: 0.52, hint: 28 },
-  Rare: { scale: 0.46, hint: 42 },
-  Legendary: { scale: 0.4, hint: 58 },
+  Common: { scale: 0.46, hint: 32 },
+  Rare: { scale: 0.4, hint: 48 },
+  Legendary: { scale: 0.34, hint: 64 },
 };
 // Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
 // fallen once (costing a life), then let it rest on the floor. It stays down.
@@ -78,6 +116,7 @@ export class DeskGame {
   private grabbed: Prop | null = null;
   private readonly tmpQuat = new CANNON.Quaternion();
   private readonly tmpOff = new THREE.Vector3();
+  private readonly tmpCam = new THREE.Vector3();
   // Eased hold height of the grabbed prop (body-origin y), so it climbs onto and
   // off of piles smoothly instead of snapping between levels.
   private heldY = DESK_TOP;
@@ -150,7 +189,7 @@ export class DeskGame {
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
-  onLives: (n: number) => void = () => {};
+  onLives: (n: number, max: number) => void = () => {};
   onStatus: (msg: string) => void = () => {};
   onCaught: (species: Species, moves: number, ms: number) => void = () => {};
 
@@ -586,7 +625,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, hy, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
+    const prop: Prop = { group, body, hx: phys.hx, hy, hz: phys.hz, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, region: regionOf(x), tint: dominantColor(group), fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -623,54 +662,84 @@ export class DeskGame {
       g.rotation.y = ry;
       return this.register(g, 'clutter', cat, canHide, y);
     };
-    // Staggered depth pockets (not one tidy back row) — better hiding spots.
-    // canHide per category: tech=monitor,speaker · dark=frame,headphones,canister
-    // · paper=books,penholder,tissue · warm=mug,lamp,bottle · green=plant,cactus.
+    // A CLUTTERED desk: ~38 separately-simulated props. The clue names a REGION
+    // (left / middle / right — see regionOf), so the player rummages a whole
+    // neighbourhood instead of checking the two objects some category named.
     //
-    // KEEP THE X-SPREAD TIGHT (roughly |x| <= 6.5). The desk is 16 wide but the
-    // props must live in a narrower band than that: on a portrait phone the
-    // camera has to pull back far enough to fit the WIDEST prop, and every extra
-    // unit of spread shrinks the desk on mobile until it's an unreadable strip.
-    // Spread the depth (z) for interest instead — it costs nothing.
+    // Two hard rules when editing this layout:
+    // 1. KEEP THE X-SPREAD TIGHT (|x| <= ~6.5). The desk is 16 wide but the props
+    //    must live in a narrower band: on a portrait phone the camera pulls back
+    //    far enough to fit the WIDEST prop, so every extra unit of spread shrinks
+    //    the desk into an unreadable strip — and a prop off-frame is a hiding spot
+    //    the player can't reach. Spread depth (z) instead; it's free.
+    // 2. FOOTPRINTS MUST NOT OVERLAP AT REST. Two props whose hx/hz boxes intersect
+    //    at spawn interpenetrate and get violently shoved apart on physics step 1.
+    //    Verify with the overlap check rather than by eye (it's easy to be off by
+    //    a sliver, and a sliver is enough).
+
+    // --- middle: the workstation ---
     const monitor = place(this.buildMonitor(), 0, -2.2, 'tech', true);
     monitor.interact = () => this.tapMonitor();
     const keyboard = place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
     keyboard.interact = () => this.typeKeyboard();
     this.keyboardBody = keyboard.body;
-    // Rotated so the scroll wheel sits at the front (toward the screen).
-    place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
-    const phone = place(this.buildPhone(), -3.9, 1.6, 'tech', false, 0.2);
-    phone.interact = () => this.buzzPhone(phone);
-    // The papers used to sit at z=-0.3 (hz 1.0), overlapping the keyboard's
-    // footprint (z=1.4, hz 0.75) by a sliver — physics shoved them apart on step
-    // one and it read as clipping. Nudged back and right into the gap between
-    // the monitor (ends z=-1.6) and the keyboard (starts z=0.65).
-    place(this.buildPapers(), 2.1, -0.7, 'paper', false, -0.2);
-    place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
-    this.mugProp = place(this.buildMug(), 3.6, 0.1, 'warm', true, 0.4);
-    place(this.buildBottle(), 4.3, 0.7, 'warm', true);
-    // Kept OFF the lamp's right-hand corner: a cream box inches from the bulb
-    // blew out to pure white. On the shadowed left it stays readable and gives
-    // that side a light-toned prop to see by.
-    place(this.buildTissue(), -5.8, 1.0, 'paper', true, -0.12);
+    // A REAL stack of loose sheets: each one its own body, so you peel the pile
+    // apart a sheet at a time instead of shoving a welded slab.
+    const SHEET_H = 0.06;
+    for (let i = 0; i < 4; i++) {
+      place(this.buildSheet(), 1.5 + (Math.random() - 0.5) * 0.16, -0.5 + (Math.random() - 0.5) * 0.16, 'paper', false, (Math.random() - 0.5) * 0.3, DESK_TOP + i * SHEET_H);
+    }
+    place(this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
+    place(this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
+    place(this.buildCrumple(), 2.0, -1.9, 'paper', true);
+    place(this.buildJar(0x7e9c86), 1.9, -2.6, 'green', true);
+    place(this.buildTape(), -2.0, -2.4, 'paper', true, 0.3);
+    place(this.buildDie(), 1.0, -3.1, 'paper', false, 0.6);
+
+    // --- left: books, stationery, the cold corner ---
+    const phone = place(this.buildPhone(), -3.8, 1.9, 'tech', false, 0.2);
+    phone.interact = () => this.buzzPhone(phone);
+    place(this.buildPenHolder(), -2.9, 0.9, 'paper', true, 0.1);
+    // Cream box kept OFF the lamp's corner — inches from the bulb it blew out to
+    // pure white. On the shadowed left it stays readable and lights that side.
+    // NB: front-of-desk props (high z) project WIDEST in portrait — this box at
+    // x -6.2 / z 2.3 fell off the frame edge on a 390x844 screen even though its
+    // x was inside the limit. The |x| <= 6.5 rule tightens as z grows.
+    place(this.buildTissue(), -6.0, 1.4, 'paper', true, -0.12);
+    place(this.buildNotebook(), -6.4, -0.2, 'paper', true, 0.12);
     // A REAL stack: three separately-simulated books you excavate one at a time
     // (it used to be one welded body — a pile you could only shove as a lump).
-    // NB: books are WIDE (hx 1.3) — the canister has to clear that, not just
-    // clear the book's centre, or the two start interpenetrating and shove apart.
+    // NB: books are WIDE (hx 1.3) — neighbours must clear that, not just clear
+    // the book's centre, or they interpenetrate and shove apart.
     const BOOK_H = 0.34;
-    place(this.buildBook(PAL.book2), -4.4, -1.1, 'paper', true, 0.06, DESK_TOP);
-    place(this.buildBook(PAL.book1), -4.26, -1.02, 'paper', true, -0.1, DESK_TOP + BOOK_H);
-    place(this.buildBook(PAL.book3), -4.5, -1.2, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
-    place(this.buildCanister(), -6.5, -2.2, 'dark', true);
+    place(this.buildBook(PAL.book2), -4.2, -1.4, 'paper', true, 0.06, DESK_TOP);
+    place(this.buildBook(PAL.book1), -4.06, -1.32, 'paper', true, -0.1, DESK_TOP + BOOK_H);
+    place(this.buildBook(PAL.book3), -4.3, -1.5, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
+    place(this.buildCanister(), -6.4, -2.6, 'dark', true);
+    place(this.buildFrame(), -3.3, -2.7, 'dark', true, 0.12);
+    place(this.buildCrumple(), -4.9, 1.4, 'paper', true);
+    place(this.buildMarker(0x4d7ea8), -5.0, 0.4, 'paper', false, 0.15);
+    place(this.buildEraser(), -4.6, 0.9, 'paper', false, -0.3);
+    place(this.buildDie(), -5.9, -1.4, 'paper', false, 0.3);
+
+    // --- right: the warm, lamp-lit corner ---
+    place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
+    this.mugProp = place(this.buildMug(), 3.6, 0.1, 'warm', true, 0.4);
+    place(this.buildBottle(), 4.7, 0.9, 'warm', true);
     const lamp = place(this.buildLamp(), 5.9, -2.0, 'warm', true, -0.35);
     lamp.interact = () => this.toggleLamp();
-    place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
     const speaker = place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
     speaker.interact = () => this.thumpSpeaker();
     const plant = place(this.buildPlant(), 4.7, -2.55, 'green', true);
     plant.interact = () => this.swayPlant();
-    place(this.buildCactus(), 5.8, 1.5, 'green', true);
+    place(this.buildCactus(), 6.0, 1.6, 'green', true);
+    place(this.buildCoaster(), 4.0, -0.9, 'warm', false, 0.2);
+    place(this.buildJar(0xb5764a), 5.6, 0.4, 'warm', true);
+    place(this.buildSnack(), 4.6, 1.9, 'warm', false, -0.25);
+    place(this.buildTape(), 2.7, -1.3, 'paper', true, -0.2);
+    place(this.buildClock(), 6.1, -0.6, 'tech', true, -0.3);
+    place(this.buildMarker(0xc95a54), 2.9, -0.55, 'paper', false, -0.1);
 
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
@@ -842,16 +911,161 @@ export class DeskGame {
   }
 
 
-  private buildPapers(): THREE.Group {
+  // ONE sheet. The paper stack is several of these registered separately, so you
+  // peel it apart a sheet at a time instead of shoving a welded slab.
+  private buildSheet(): THREE.Group {
     const g = new THREE.Group();
-    for (let i = 0; i < 4; i++) {
-      const sheet = this.rbox(1.5, 0.03, 1.9, this.matte(PAL.paper), 0.02);
-      sheet.position.set((Math.random() - 0.5) * 0.2, 0.04 + i * 0.035, (Math.random() - 0.5) * 0.2);
-      sheet.rotation.y = (Math.random() - 0.5) * 0.28;
-      sheet.castShadow = false;
-      g.add(sheet);
-    }
-    g.userData.phys = { hx: 0.8, hy: 0.1, hz: 1.0, mass: 0.6 };
+    const sheet = this.rbox(1.5, 0.06, 1.9, this.matte(PAL.paper), 0.02);
+    sheet.position.y = 0.03;
+    sheet.castShadow = false;
+    g.add(sheet);
+    g.userData.phys = { hx: 0.75, hy: 0.03, hz: 0.95, mass: 0.35 };
+    return g;
+  }
+
+  // ---- small clutter -----------------------------------------------------
+  // Cheap, low-poly filler. Each is its own rigid body: this is the "stuff" you
+  // shove aside, and every one of them is somewhere the critter could be.
+
+  // A crumpled ball of paper. Rolls beautifully, which is the whole point.
+  private buildCrumple(): THREE.Group {
+    const g = new THREE.Group();
+    const ball = this.mesh(new THREE.DodecahedronGeometry(0.26, 0), this.matte(PAL.paper));
+    ball.position.y = 0.26;
+    ball.rotation.set(Math.random(), Math.random(), Math.random());
+    g.add(ball);
+    g.userData.phys = { hx: 0.26, hy: 0.26, hz: 0.26, mass: 0.2, cols: [{ t: 'sph', r: 0.26, y: 0.26 }] };
+    return g;
+  }
+
+  private buildEraser(): THREE.Group {
+    const g = new THREE.Group();
+    const e = this.rbox(0.5, 0.2, 0.28, this.matte(0xd77bb0), 0.05);
+    e.position.y = 0.1;
+    g.add(e);
+    g.userData.phys = { hx: 0.25, hy: 0.1, hz: 0.14, mass: 0.15 };
+    return g;
+  }
+
+  private buildStickyPad(): THREE.Group {
+    const g = new THREE.Group();
+    const pad = this.rbox(0.8, 0.16, 0.8, this.matte(0xe8d271), 0.02);
+    pad.position.y = 0.08;
+    g.add(pad);
+    g.userData.phys = { hx: 0.4, hy: 0.08, hz: 0.4, mass: 0.3 };
+    return g;
+  }
+
+  private buildNotebook(): THREE.Group {
+    const g = new THREE.Group();
+    const cover = this.rbox(1.5, 0.18, 1.9, this.matte(0x4a5a6b), 0.03);
+    cover.position.y = 0.09;
+    g.add(cover);
+    const band = this.rbox(0.09, 0.2, 1.9, this.matte(0xc8a45a), 0.02);
+    band.position.set(0.5, 0.1, 0);
+    band.castShadow = false;
+    g.add(band);
+    g.userData.phys = { hx: 0.75, hy: 0.09, hz: 0.95, mass: 1.2 };
+    return g;
+  }
+
+  private buildMarker(color: number): THREE.Group {
+    const g = new THREE.Group();
+    // Lying down: a capsule on its side, so it rolls when nudged.
+    const body = this.cyl(0.09, 0.09, 0.9, this.plastic(color), 12);
+    body.rotation.z = Math.PI / 2;
+    body.position.y = 0.09;
+    g.add(body);
+    const cap = this.cyl(0.095, 0.095, 0.22, this.plastic(0x2e2e33), 12);
+    cap.rotation.z = Math.PI / 2;
+    cap.position.set(0.45, 0.09, 0);
+    g.add(cap);
+    g.userData.phys = {
+      hx: 0.55, hy: 0.09, hz: 0.09, mass: 0.2,
+      cols: [{ t: 'sph', r: 0.09, y: 0.09, x: -0.3 }, { t: 'sph', r: 0.09, y: 0.09, x: 0 }, { t: 'sph', r: 0.09, y: 0.09, x: 0.3 }],
+    };
+    return g;
+  }
+
+  private buildDie(): THREE.Group {
+    const g = new THREE.Group();
+    const d = this.rbox(0.3, 0.3, 0.3, this.matte(0xe8e2d4), 0.06);
+    d.position.y = 0.15;
+    g.add(d);
+    g.userData.phys = { hx: 0.15, hy: 0.15, hz: 0.15, mass: 0.15 };
+    return g;
+  }
+
+  private buildCoaster(): THREE.Group {
+    const g = new THREE.Group();
+    const c = this.cyl(0.42, 0.42, 0.09, this.matte(0x6b5a45), 18);
+    c.position.y = 0.045;
+    g.add(c);
+    g.userData.phys = { hx: 0.42, hy: 0.045, hz: 0.42, mass: 0.3, cols: [{ t: 'cyl', rt: 0.42, rb: 0.42, h: 0.09, y: 0.045, seg: 12 }] };
+    return g;
+  }
+
+  private buildSnack(): THREE.Group {
+    const g = new THREE.Group();
+    const bar = this.rbox(1.0, 0.18, 0.42, this.matte(0xc0562f), 0.05);
+    bar.position.y = 0.09;
+    g.add(bar);
+    g.userData.phys = { hx: 0.5, hy: 0.09, hz: 0.21, mass: 0.25 };
+    return g;
+  }
+
+  private buildTape(): THREE.Group {
+    const g = new THREE.Group();
+    const roll = this.mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 18), this.plastic(0xcfc3a6));
+    roll.rotation.y = Math.PI / 2;
+    roll.position.y = 0.3;
+    g.add(roll);
+    g.userData.phys = { hx: 0.14, hy: 0.3, hz: 0.42, mass: 0.4, cols: [{ t: 'sph', r: 0.3, y: 0.3 }] };
+    return g;
+  }
+
+  private buildUsb(): THREE.Group {
+    const g = new THREE.Group();
+    const s = this.rbox(0.5, 0.12, 0.2, this.plastic(0x3a3d44), 0.03);
+    s.position.y = 0.06;
+    g.add(s);
+    const tip = this.rbox(0.18, 0.08, 0.16, this.metal(0xa8b0b8), 0.02);
+    tip.position.set(0.32, 0.06, 0);
+    g.add(tip);
+    g.userData.phys = { hx: 0.32, hy: 0.06, hz: 0.1, mass: 0.1 };
+    return g;
+  }
+
+  private buildJar(color: number): THREE.Group {
+    const g = new THREE.Group();
+    const jar = this.cyl(0.34, 0.34, 0.78, this.plastic(color), 16);
+    jar.position.y = 0.39;
+    g.add(jar);
+    const lid = this.cyl(0.36, 0.36, 0.12, this.matte(0x3a3d44), 16);
+    lid.position.y = 0.84;
+    g.add(lid);
+    g.userData.phys = {
+      hx: 0.36, hy: 0.45, hz: 0.36, mass: 0.8,
+      cols: [{ t: 'cyl', rt: 0.34, rb: 0.34, h: 0.78, y: 0.39, seg: 12 }, { t: 'cyl', rt: 0.36, rb: 0.36, h: 0.12, y: 0.84, seg: 12 }],
+    };
+    return g;
+  }
+
+  private buildClock(): THREE.Group {
+    const g = new THREE.Group();
+    const face = this.cyl(0.42, 0.42, 0.16, this.plastic(0x2f3238), 20);
+    face.rotation.x = Math.PI / 2;
+    face.position.y = 0.44;
+    g.add(face);
+    const dial = this.cyl(0.34, 0.34, 0.04, this.glow(0xe8e0cc, 0.25), 20);
+    dial.rotation.x = Math.PI / 2;
+    dial.position.set(0, 0.44, 0.1);
+    dial.castShadow = false;
+    g.add(dial);
+    const foot = this.rbox(0.5, 0.14, 0.3, this.plastic(0x2f3238), 0.04);
+    foot.position.y = 0.07;
+    g.add(foot);
+    g.userData.phys = { hx: 0.42, hy: 0.44, hz: 0.2, mass: 0.9 };
     return g;
   }
 
@@ -1136,10 +1350,18 @@ export class DeskGame {
     x.closePath();
   }
 
-  private buildCritter(color: number, shade: number, id = ''): THREE.Group {
+  // `camo` is the colour of the prop it's about to hide on. The body blends
+  // partway toward it so the critter reads as part of the clutter instead of a
+  // sticker pasted on the desk. Deliberately partial (CAMO_MIX) — a full match
+  // would make it invisible rather than hard to see. The eyes/glints below stay
+  // untinted and emissive: they're the tell you learn to look for, and they're
+  // why turning the lamp OFF is a real tool rather than a gimmick.
+  private buildCritter(color: number, shade: number, id = '', camo?: number): THREE.Group {
     const g = new THREE.Group();
     g.userData = { kind: 'critter' };
-    const body = this.mesh(new THREE.SphereGeometry(0.5, 20, 16), new THREE.MeshStandardMaterial({ color, roughness: 0.55 }));
+    const skin = new THREE.Color(color);
+    if (camo !== undefined) skin.lerp(new THREE.Color(camo), CAMO_MIX);
+    const body = this.mesh(new THREE.SphereGeometry(0.5, 20, 16), new THREE.MeshStandardMaterial({ color: skin, roughness: 0.55 }));
     g.add(body);
     this.critterBody = body;
     this.critterEyes = [];
@@ -1283,7 +1505,7 @@ export class DeskGame {
     this.tweens = [];
     this.grabbed = null;
     this.onMoves(0);
-    this.onLives(this.lives);
+    this.onLives(this.lives, START_LIVES);
     this.onStatus('');
     this.clearHint();
     this.drawScreen(clueFor(species));
@@ -1300,7 +1522,13 @@ export class DeskGame {
       // homeY is the prop's BASE height; the body origin is its centre.
       p.body.position.set(p.homeX, p.homeY + p.hy, p.homeZ);
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
+      // Snap the VISUAL groups home too. update() normally syncs these from the
+      // bodies, but the hiding-spot search below raycasts against the meshes and
+      // runs before the next frame — without this it would test stale positions.
+      p.group.position.set(p.homeX, p.homeY, p.homeZ);
+      p.group.rotation.set(0, p.homeRotY, 0);
     }
+    this.scene.updateMatrixWorld(true);
 
 
     // Reset interactive-item state: lamp back on, mug un-spilled, clear puddles.
@@ -1319,20 +1547,80 @@ export class DeskGame {
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
     this.hintDelay = diff.hint;
+
+    // Pick the spot BEFORE building the critter — its camouflage tint depends on
+    // what it's hiding on. Weighted 70% toward the clue's REGION (not a category:
+    // a category only ever held 2-3 props, so naming one gave the answer away).
+    // The exact spot stays per-player random, so the shared daily clue can't be
+    // spoiled in the comments.
+    const hideable = this.props.filter((p) => p.canHide);
+    const inRegion = hideable.filter((p) => p.region === species.haunt);
+    const pool = inRegion.length && Math.random() < 0.7 ? inRegion : hideable;
+
+    // Then PROVE the spot actually hides it. Sitting "behind a canHide prop" is
+    // not the same as being out of sight: a short prop (a crumpled ball, a roll of
+    // tape) leaves the critter in plain view from this low camera, and a hunt that
+    // starts with the answer on screen is no hunt.
+    //
+    // Search in widening rings — preferred region first, then ANY hiding spot on
+    // the desk — retrying the jitter a few times per candidate (the random offset
+    // can nudge an otherwise-good spot into the open). Only a desk with nowhere to
+    // hide at all falls through to the last candidate.
+    const shuffled = (list: Prop[]): Prop[] => list.slice().sort(() => Math.random() - 0.5);
+    let spot = pool[0]!;
+    let at = this.hideSpotFor(spot);
+    search: for (const list of [shuffled(pool), shuffled(hideable)]) {
+      for (const cand of list) {
+        for (let k = 0; k < 4; k++) {
+          const pos = this.hideSpotFor(cand);
+          if (this.isOccluded(pos)) {
+            spot = cand;
+            at = pos;
+            break search;
+          }
+        }
+      }
+    }
+
     this.critter.removeFromParent();
-    this.critter = this.buildCritter(species.color, species.shade, species.id);
+    this.critter = this.buildCritter(species.color, species.shade, species.id, spot.tint);
     this.critter.scale.setScalar(this.critterBaseScale);
     this.critter.visible = true;
     this.scene.add(this.critter);
+    this.critter.position.copy(at);
+  }
 
-    // Hide behind a tall prop, weighted 70% toward the clue's category. Every
-    // hiding spot is now on the desktop (the drawers are gone), so difficulty
-    // between tiers comes purely from DIFF: rarer = smaller and hints later.
-    const hideable = this.props.filter((p) => p.canHide);
-    const liked = hideable.filter((p) => p.category === species.likes);
-    const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
-    const spot = pool[Math.floor(Math.random() * pool.length)]!;
-    this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
+  // Where the critter would sit if it hid at this prop: tucked in behind it
+  // (away from the camera), set back by the prop's own depth so a deep prop hides
+  // it deeper. Jittered so the spot isn't identical every time.
+  private hideSpotFor(p: Prop): THREE.Vector3 {
+    return new THREE.Vector3(
+      p.homeX + (Math.random() - 0.5) * 0.4,
+      0.38,
+      p.homeZ - p.hz - 0.3,
+    );
+  }
+
+  // Is this point hidden from EVERY camera position the player can reach without
+  // moving anything?
+  //
+  // Testing only the resting camera isn't enough: the view eases toward the cursor
+  // (the parallax roam in update()), so a spot that's covered head-on can come into
+  // view just by sweeping the mouse — the critter would be findable without a single
+  // rummage. So we test the corners of the roam envelope too, and demand the spot be
+  // hidden from all of them. Keep these offsets in step with the roam multipliers in
+  // update(), or this check quietly stops matching what the player can actually see.
+  private isOccluded(pos: THREE.Vector3): boolean {
+    const targets: THREE.Object3D[] = this.props.map((p) => p.group);
+    for (const [cx, cy] of [[0, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]] as const) {
+      this.tmpCam.set(this.camBasePos.x + cx * 1.1, this.camBasePos.y - cy * 0.5, this.camBasePos.z);
+      this.tmpOff.copy(pos).sub(this.tmpCam);
+      const dist = this.tmpOff.length();
+      this.raycaster.set(this.tmpCam, this.tmpOff.normalize());
+      const hit = this.raycaster.intersectObjects(targets, true)[0];
+      if (!hit || hit.distance >= dist - 0.05) return false; // visible from here
+    }
+    return true;
   }
 
   private onDown(e: PointerEvent): void {
@@ -1483,9 +1771,8 @@ export class DeskGame {
   private supportHeight(prop: Prop, tx: number, tz: number): number {
     const from = new CANNON.Vec3();
     const to = new CANNON.Vec3();
-    const spec = prop.group.userData.phys as PhysSpec | undefined;
-    const hx = spec ? spec.hx * 0.8 : 0.2;
-    const hz = spec ? spec.hz * 0.8 : 0.2;
+    const hx = prop.hx * 0.8;
+    const hz = prop.hz * 0.8;
     let best = DESK_TOP;
     for (const [ox, oz] of [[0, 0], [hx, hz], [-hx, hz], [hx, -hz], [-hx, -hz]] as const) {
       from.set(tx + ox, 12, tz + oz);
@@ -1590,7 +1877,7 @@ export class DeskGame {
     if (this.grabbed === prop) this.grabbed = null;
 
     this.lives -= 1;
-    this.onLives(this.lives);
+    this.onLives(this.lives, START_LIVES);
     if (this.lives <= 0) {
       this.state = 'idle';
       sfx.fail();
