@@ -79,13 +79,12 @@ shoved, and can be knocked/dragged off the desk. Design:
 - **Grab = kinematic**: on grab the body becomes KINEMATIC and is slid on the desk
   plane at y=`DESK_TOP` (pushes dynamic neighbours); on release → DYNAMIC (settles).
   Drag is clamped to just past the desk edges so you *can* drop things off.
-- **Lives / fallen props**: `START_LIVES=3` (hearts HUD). A prop dropping below
-  `FALL_Y=-0.8` is counted **once** (`prop.fallen` guard) → −1 heart, and then
-  **stays where it fell** — a static physics floor at y=-3.7 catches it (no
-  respawn). 0 hearts → "It slipped away", soft-reset the hunt (`start()` restores
-  every prop). Each `Prop` stores `homeRotY` (its placement yaw, captured at
-  `register()` time) so `start()` resets orientation from that, NOT from the
-  tumbled `group.rotation.y`.
+- **Fallen props (no lives)**: knocking a prop off the desk has **no penalty and
+  no respawn** — a static physics floor at y=-3.7 catches it and it **stays down**
+  there for the rest of the hunt. The old lives/hearts system was removed
+  (2026-07-11) because the 0-lives reset popped everything back up. Each `Prop`
+  stores `homeRotY` (its placement yaw, captured at `register()` time) so `start()`
+  resets orientation from that on a NEW hunt, NOT from the tumbled `group.rotation.y`.
 - Critter is **NOT** a physics body — still a non-physics occluder that stays put;
   rummaging the physics props exposes it, then click to catch (raycast).
 - **Monitor collider is narrowed** to its base footprint (`hx:1.2`) so the wide screen
@@ -114,22 +113,10 @@ Common touches streak + `day:*` leaderboard. net.ts localStorage fallback mirror
 this (per-day `done` map). New species (`sparkfly/aurora/nocturne`) have silhouette
 features in `addSpeciesFeatures`.
 
-## Desk drawer (2026-07-11) — kinematic pull-out hiding spot
-A real drawer built into the desk's **front-right apron** (`buildDeskDrawer(3.9)`),
-NOT a physics body (that's why the original drawers were removed) — it **slides**
-via the tween system. Closed, it tucks under the desktop; open, it pulls forward
-(+z) past the front edge to reveal **junk-drawer clutter** (`addDrawerItems`: pens,
-eraser, paperclips, battery, coins — visual children that slide with it) and,
-sometimes, the critter nestled among them (`cavity`). Clicking it (raycast
-`userData.kind==='drawer'` on the group → `toggleDrawer`) slides it open/closed;
-first open counts a **move**. **Occlusion trick:** the closed drawer sits *under*
-the desktop, so the **desk top mesh is added to `drawerRoots`** (raycast targets) —
-it blocks the closed critter; pulling the drawer forward past the front edge
-(z>3.6) moves the critter clear of the desktop → visible + catchable. Hiding
-parents the critter to the drawer group (`hides:true`, category `'dark'`);
-`start()` resets it closed and `critter.removeFromParent()` unparents next hunt.
-Verified: closed → ray hits desk/occluded (hidden); open → ray hits critter
-(catchable), pulled to z≈3.94.
+## Desk drawer — REMOVED (2026-07-11)
+The pull-out desk drawer (and the whole `Drawer`/`drawers`/`drawerRoots`/
+`toggleDrawer` system) was removed at the user's request. Hiding spots are now
+tall props only (`canHide`). In git history if it's ever wanted back.
 
 ## Interactive items + juice (2026-07-11)
 Items aren't just draggable clutter now — some can be **used**, and several react.

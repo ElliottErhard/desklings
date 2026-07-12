@@ -29,9 +29,7 @@ type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
 type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
-type Drawer = { group: THREE.Group; open: boolean; counted: boolean; closedZ: number; openZ: number; cavity: THREE.Vector3; hides: boolean };
 
-const START_LIVES = 3;
 const DESK_TOP = 0.25;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
 const DIFF: Record<Rarity, { scale: number; hint: number }> = {
@@ -39,9 +37,6 @@ const DIFF: Record<Rarity, { scale: number; hint: number }> = {
   Rare: { scale: 0.46, hint: 42 },
   Legendary: { scale: 0.4, hint: 58 },
 };
-// Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
-// fallen once, then let it rest on the floor.
-const FALL_Y = -0.8;
 
 // A fixed-camera 3D workstation with light rigid-body physics (cannon-es): props
 // collide (no clipping) and can be shoved and knocked off the desk (costing a
@@ -67,10 +62,6 @@ export class DeskGame {
 
   private readonly world = new CANNON.World({ gravity: new CANNON.Vec3(0, -13, 0) });
   private props: Prop[] = [];
-  // Drawers are kinematic sliding containers (not physics bodies): pull one open
-  // to reveal a hiding cavity. The unit's shell occludes closed drawers.
-  private drawers: Drawer[] = [];
-  private drawerRoots: THREE.Object3D[] = [];
   private grabbed: Prop | null = null;
   private grabOffX = 0;
   private grabOffZ = 0;
@@ -130,14 +121,12 @@ export class DeskGame {
   private species!: Species;
   private state: 'idle' | 'searching' | 'found' = 'idle';
   private elapsed = 0;
-  private lives = START_LIVES;
   private hintMark: THREE.Mesh | null = null;
   private moved = new Set<Prop>();
   private moves = 0;
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
-  onLives: (n: number) => void = () => {};
   onStatus: (msg: string) => void = () => {};
   onCaught: (species: Species, moves: number, ms: number) => void = () => {};
 
@@ -511,94 +500,6 @@ export class DeskGame {
     this.screenTex.needsUpdate = true;
   }
 
-  // A real drawer built into the desk's front apron: closed, it tucks under the
-  // desktop (which occludes it); pull it toward you and it slides out past the
-  // front edge to reveal its junk-drawer clutter — and maybe the critter nestled
-  // among it. Kinematic (slides via a tween), not a physics body.
-  private buildDeskDrawer(x: number): void {
-    const d = new THREE.Group();
-    const W = 3.0;
-    const Hd = 0.52;
-    const De = 2.1;
-    const closedZ = 3.5;
-    d.position.set(x, -0.52, closedZ);
-    d.userData = { kind: 'drawer' };
-    const body = this.wood(0x3a281b);
-    // Front panel (matches the desk apron) + a metal pull handle.
-    const front = this.rbox(W, Hd, 0.14, this.wood(PAL.deskEdge), 0.05);
-    front.position.set(0, 0, 0.07);
-    d.add(front);
-    const handle = this.rbox(1.2, 0.1, 0.1, this.metal(0x8a7048), 0.04);
-    handle.position.set(0, 0, 0.18);
-    d.add(handle);
-    // Tray: floor + low walls, extending back under the desktop.
-    const floor = this.rbox(W - 0.2, 0.06, De, body, 0.02);
-    floor.position.set(0, -Hd / 2 + 0.06, -De / 2 - 0.02);
-    d.add(floor);
-    for (const sx of [-1, 1]) {
-      const wall = this.rbox(0.06, Hd * 0.7, De, body, 0.02);
-      wall.position.set(sx * (W / 2 - 0.08), -Hd * 0.1, -De / 2 - 0.02);
-      d.add(wall);
-    }
-    const backW = this.rbox(W - 0.2, Hd * 0.7, 0.06, body, 0.02);
-    backW.position.set(0, -Hd * 0.1, -De - 0.02);
-    d.add(backW);
-    this.addDrawerItems(d);
-    this.scene.add(d);
-    this.drawerRoots.push(d);
-    this.drawers.push({
-      group: d,
-      open: false,
-      counted: false,
-      closedZ,
-      openZ: closedZ + 1.6,
-      hides: true,
-      cavity: new THREE.Vector3(0.72, -Hd * 0.1 + 0.18, -De * 0.55),
-    });
-  }
-
-  // Junk-drawer clutter — visual only, children of the drawer so they slide with
-  // it. The critter hides in a gap among these.
-  private addDrawerItems(d: THREE.Group): void {
-    const y = -0.12;
-    // A couple of pens/pencils lying along the drawer.
-    PAL.pen.slice(0, 2).forEach((c, i) => {
-      const pen = this.cyl(0.05, 0.05, 1.3, this.plastic(c), 8);
-      pen.rotation.z = Math.PI / 2;
-      pen.rotation.y = 0.2 - i * 0.5;
-      pen.position.set(-0.5 + i * 0.2, y, -0.9 - i * 0.3);
-      d.add(pen);
-    });
-    // Pink eraser.
-    const eraser = this.rbox(0.34, 0.16, 0.2, this.matte(0xe58ba0), 0.04);
-    eraser.position.set(-0.9, y, -1.5);
-    eraser.rotation.y = 0.3;
-    d.add(eraser);
-    // A little coil of paperclips (a few tiny torii).
-    for (let i = 0; i < 3; i++) {
-      const clip = this.mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 12), this.metal(0xb9c2cc));
-      clip.position.set(-1.0 + i * 0.12, y - 0.05, -0.6 + i * 0.06);
-      clip.rotation.set(1.3, i, 0);
-      d.add(clip);
-    }
-    // A battery.
-    const batt = this.cyl(0.11, 0.11, 0.5, this.plastic(0x2f7a4a), 14);
-    batt.rotation.z = Math.PI / 2;
-    batt.position.set(0.9, y, -1.6);
-    batt.rotation.y = 0.5;
-    d.add(batt);
-    const tip = this.cyl(0.05, 0.05, 0.06, this.metal(0x9aa0a8), 10);
-    tip.rotation.z = Math.PI / 2;
-    tip.position.set(1.16, y, -1.6);
-    d.add(tip);
-    // Two coins.
-    for (const [cx, cz] of [[1.1, -0.7], [1.25, -0.85]] as const) {
-      const coin = this.cyl(0.15, 0.15, 0.04, this.metal(0xcaa14a), 18);
-      coin.position.set(cx, y - 0.06, cz);
-      d.add(coin);
-    }
-  }
-
   // Create a dynamic body for a prop and wire it to its visual group. baseY lets
   // a prop start (and reset) above the desk — used for stacked props like books.
   private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): Prop {
@@ -637,8 +538,6 @@ export class DeskGame {
     const top = this.rbox(16, 0.5, 7.2, this.wood(PAL.deskTop), 0.14);
     top.castShadow = false;
     this.scene.add(top);
-    // The desktop occludes a closed desk drawer tucked under it (raycast target).
-    this.drawerRoots.push(top);
     const edge = this.rbox(16, 0.2, 7.3, this.wood(PAL.deskEdge), 0.1);
     edge.position.y = -0.22;
     edge.castShadow = false;
@@ -696,8 +595,6 @@ export class DeskGame {
     plant.interact = () => this.swayPlant();
     place(this.buildCactus(), 6.5, 1.5, 'green', true);
 
-    // A real pull-out drawer in the desk's front-right apron — extra hiding spot.
-    this.buildDeskDrawer(3.9);
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
     this.critter.visible = false;
@@ -1283,12 +1180,10 @@ export class DeskGame {
     this.state = 'searching';
     this.elapsed = 0;
     this.moves = 0;
-    this.lives = START_LIVES;
     this.moved.clear();
     this.tweens = [];
     this.grabbed = null;
     this.onMoves(0);
-    this.onLives(this.lives);
     this.onStatus('');
     this.clearHint();
     this.drawScreen(clueFor(species));
@@ -1304,13 +1199,6 @@ export class DeskGame {
       p.body.angularVelocity.setZero();
       p.body.position.set(p.homeX, p.homeY, p.homeZ);
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
-    }
-
-    // Reset every drawer closed.
-    for (const d of this.drawers) {
-      d.open = false;
-      d.counted = false;
-      d.group.position.z = d.closedZ;
     }
 
     // Reset interactive-item state: lamp back on, mug un-spilled, clear puddles.
@@ -1335,31 +1223,12 @@ export class DeskGame {
     this.critter.visible = true;
     this.scene.add(this.critter);
 
-    // Candidate hiding spots: tall props (hide behind) + drawers (hide inside,
-    // category 'dark' — fits the "somewhere dark and shut away" clue). Weighted
-    // 70% toward the clue's category when possible.
-    type Spot = { category: Category; apply: () => void };
-    const spots: Spot[] = [];
-    for (const p of this.props) {
-      if (!p.canHide) continue;
-      spots.push({
-        category: p.category,
-        apply: () => this.critter.position.set(p.homeX + (Math.random() - 0.5) * 0.4, 0.38, p.homeZ - 0.62),
-      });
-    }
-    for (const d of this.drawers) {
-      if (!d.hides) continue;
-      spots.push({
-        category: 'dark',
-        apply: () => {
-          d.group.add(this.critter);
-          this.critter.position.copy(d.cavity);
-        },
-      });
-    }
-    const liked = spots.filter((s) => s.category === species.likes);
-    const pool = liked.length && Math.random() < 0.7 ? liked : spots;
-    pool[Math.floor(Math.random() * pool.length)]!.apply();
+    // Hide behind a tall prop, weighted 70% toward the clue's category.
+    const hideable = this.props.filter((p) => p.canHide);
+    const liked = hideable.filter((p) => p.category === species.likes);
+    const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
+    const spot = pool[Math.floor(Math.random() * pool.length)]!;
+    this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
   }
 
   private onDown(e: PointerEvent): void {
@@ -1367,18 +1236,13 @@ export class DeskGame {
     this.setPointer(e);
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const targets: THREE.Object3D[] = this.props.map((p) => p.group);
-    targets.push(this.critter, ...this.drawerRoots);
+    targets.push(this.critter);
     const hit = this.raycaster.intersectObjects(targets, true)[0];
     if (!hit) return;
     const owner = this.ownerOf(hit.object);
     if (!owner) return;
     if (owner.userData.kind === 'critter') {
       this.doCatch();
-      return;
-    }
-    if (owner.userData.kind === 'drawer') {
-      const d = this.drawers.find((dr) => dr.group === owner);
-      if (d) this.toggleDrawer(d);
       return;
     }
     const prop = this.props.find((p) => p.group === owner);
@@ -1401,21 +1265,6 @@ export class DeskGame {
     this.downX = e.clientX;
     this.downY = e.clientY;
     this.dragging = false;
-  }
-
-  // Slide a drawer open/closed. Opening one counts as a move (like shifting a
-  // prop), and only the first open of each drawer counts.
-  private toggleDrawer(d: Drawer): void {
-    const g = d.group;
-    const toZ = d.open ? d.closedZ : d.openZ;
-    this.tweens.push({ target: g.position, fromX: g.position.x, fromY: g.position.y, fromZ: g.position.z, toX: g.position.x, toY: g.position.y, toZ, t: 0, dur: 0.32, ease: easeOutCubic });
-    d.open = !d.open;
-    sfx.grab();
-    if (d.open && !d.counted) {
-      d.counted = true;
-      this.moves += 1;
-      this.onMoves(this.moves);
-    }
   }
 
   // ---- interactive items -------------------------------------------------
@@ -1592,27 +1441,6 @@ export class DeskGame {
     window.setTimeout(() => this.onCaught(this.species, this.moves, this.elapsed * 1000), 1650);
   }
 
-  private loseLife(prop: Prop): void {
-    // The prop is left where it fell — it stays down on the floor, not
-    // respawned. Losing it off the desk just costs a life.
-    if (this.grabbed === prop) this.grabbed = null;
-
-    this.lives -= 1;
-    this.onLives(this.lives);
-    if (this.lives <= 0) {
-      this.state = 'idle';
-      sfx.fail();
-      this.onStatus('It slipped away! Resetting…');
-      window.setTimeout(() => this.start(this.species), 1500);
-    } else {
-      sfx.lose();
-      this.onStatus('Careful — keep it on the desk!');
-      window.setTimeout(() => {
-        if (this.state === 'searching') this.onStatus('');
-      }, 1400);
-    }
-  }
-
   // ---- helpers -----------------------------------------------------------
 
   private setPointer(e: PointerEvent): void {
@@ -1712,16 +1540,12 @@ export class DeskGame {
       held.b.angularVelocity.setZero();
     }
 
-    // Sync meshes, and catch any prop knocked off the desk.
+    // Sync meshes. A prop knocked off the desk just falls to the floor and
+    // stays there — no penalty, no respawn.
     for (const p of this.props) {
       const b = p.body;
       p.group.position.set(b.position.x, b.position.y, b.position.z);
       p.group.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
-      // Count a fall once — the prop then rests on the floor (stays down).
-      if (!p.fallen && b.position.y < FALL_Y && this.state === 'searching') {
-        p.fallen = true;
-        this.loseLife(p);
-      }
     }
 
     // Lamp switch: ease the room lighting toward the on/off target.

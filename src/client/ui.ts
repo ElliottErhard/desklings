@@ -47,7 +47,6 @@ export type UI = {
   startHud: (clue: string) => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
-  setLives: (n: number) => void;
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
   showCoach: () => void;
@@ -75,7 +74,6 @@ export function createUI(): UI {
   const clue = el('clue');
   const moves = el('moves');
   const timer = el('timer');
-  const lives = el('lives');
   const status = el('status');
   const coach = el('coach');
 
@@ -131,12 +129,6 @@ export function createUI(): UI {
     },
     setTimer(ms) {
       timer.textContent = fmt(ms);
-    },
-    setLives(n) {
-      const total = 3;
-      let html = '';
-      for (let i = 0; i < total; i++) html += `<span class="heart ${i < n ? '' : 'empty'}">♥</span>`;
-      lives.innerHTML = html;
     },
     setStatus(msg) {
       status.textContent = msg;
