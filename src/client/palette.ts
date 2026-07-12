@@ -22,9 +22,6 @@ export const PAL = {
   deskEdge: 0x402d1e,
   deskMat: 0x1f2229,
   cabinet: 0x4a3220,
-  drawerFront: 0x5b3f26,
-  drawerInner: 0x2e2116,
-  handle: 0x241b14,
   leg: 0x402c1c,
 
   monitorBody: 0x23252a,

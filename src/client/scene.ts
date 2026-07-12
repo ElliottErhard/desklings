@@ -27,12 +27,8 @@ type CylCol = { t: 'cyl'; rt: number; rb: number; h: number; seg?: number; x?: n
 type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
-type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; righting: boolean; interact?: () => void };
-// A pedestal drawer: a tray that slides forward (+z) on a rail. It holds clutter
-// and can hide the critter, which stays fully occluded (by the desktop overhang)
-// until the drawer is pulled far enough out to clear the front edge.
-type Drawer = { root: THREE.Group; closedZ: number; maxOpen: number; open: number; target: number; counted: boolean; slotY: number; slotZ: number };
+type SpotKind = 'clutter';
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
@@ -75,7 +71,6 @@ export class DeskGame {
 
   private readonly world = new CANNON.World({ gravity: new CANNON.Vec3(0, -13, 0) });
   private props: Prop[] = [];
-  private drawers: Drawer[] = [];
   private deskOccluder: THREE.Mesh | null = null;
   private grabbed: Prop | null = null;
   private readonly tmpQuat = new CANNON.Quaternion();
@@ -575,7 +570,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false, righting: false };
+    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -584,9 +579,7 @@ export class DeskGame {
   private buildDesk(): void {
     const top = this.rbox(16, 0.5, 7.2, this.wood(PAL.deskTop), 0.14);
     top.castShadow = false;
-    // The desktop doubles as a raycast occluder: its front overhang blocks the
-    // line of sight into a closed drawer, so a critter tucked inside can't be
-    // clicked until the drawer is pulled out past the edge.
+    // The desktop is also a raycast blocker, so clicks can't pass through it.
     top.userData.kind = 'desk';
     this.deskOccluder = top;
     this.scene.add(top);
@@ -601,7 +594,7 @@ export class DeskGame {
     const cabinet = this.rbox(5, 3.4, 5, this.wood(PAL.cabinet), 0.08);
     cabinet.position.set(0, -1.95, 0);
     this.scene.add(cabinet);
-    // Left side keeps its legs; the right side becomes a drawer pedestal.
+    // Left side keeps its legs; the right side is a solid pedestal.
     for (const lz of [-3.0, 3.0]) {
       const leg = this.rbox(0.5, 3.4, 0.5, this.wood(PAL.leg), 0.06);
       leg.position.set(-6.9, -1.95, lz);
@@ -667,101 +660,18 @@ export class DeskGame {
     this.scene.add(this.critter);
   }
 
-  // ---- drawer pedestal ---------------------------------------------------
+  // ---- pedestal ----------------------------------------------------------
 
-  // A right-hand pedestal (a closed cabinet, open only at the front) housing two
-  // drawers. The desktop above overhangs its face, so closed drawers hide their
-  // contents completely — natural furniture, and the source of the difficulty.
+  // A plain right-hand pedestal — a solid cabinet, no drawers. The openable
+  // drawers were removed (2026-07-12): with the camera pulled in close and low,
+  // a drawer slides toward the viewer and out of frame, and a critter hiding in
+  // one was a spot the player couldn't see into. All hiding now happens on the
+  // desktop, behind the props.
   private buildPedestal(): void {
-    const px = 6.0;
-    const pyC = -1.95;
-    const ph = 3.3;
-    const pDepth = 6.6;
-    const pw = 3.4;
-    const t = 0.15;
-    const shell = this.wood(PAL.cabinet);
-    const panel = (w: number, h: number, d: number, x: number, y: number, z: number): void => {
-      const m = this.rbox(w, h, d, shell, 0.04);
-      m.position.set(x, y, z);
-      m.castShadow = false;
-      this.scene.add(m);
-    };
-    panel(pw, ph, t, px, pyC, -3.3 + t / 2); // back
-    panel(t, ph, pDepth, px - pw / 2 + t / 2, pyC, 0); // left side
-    panel(t, ph, pDepth, px + pw / 2 - t / 2, pyC, 0); // right side
-    panel(pw, t, pDepth, px, pyC - ph / 2 + t / 2, 0); // bottom
-    panel(pw, t, pDepth, px, pyC + ph / 2 - t / 2, 0); // top
-    // Top drawer (shallow) then bottom drawer (deep). closedZ tucks the face just
-    // under the desktop's front overhang.
-    this.drawers = [
-      this.buildDrawer(px, -1.125, 3.0, 1.25, 3.2),
-      this.buildDrawer(px, -2.675, 3.0, 1.55, 3.2),
-    ];
-  }
-
-  private buildDrawer(cx: number, cy: number, w: number, h: number, closedZ: number): Drawer {
-    const root = new THREE.Group();
-    root.position.set(cx, cy, closedZ);
-    root.userData.kind = 'drawer';
-    const face = this.wood(PAL.drawerFront);
-    const inner = this.matte(PAL.drawerInner);
-    const front = this.rbox(w, h - 0.08, 0.14, face, 0.05);
-    root.add(front);
-    const handle = this.rbox(w * 0.34, 0.13, 0.14, this.metal(PAL.handle), 0.06);
-    handle.position.set(0, 0, 0.15);
-    root.add(handle);
-    // Tray: floor + back + two low sides, open at the top, set behind the face.
-    const tw = w - 0.24;
-    const depth = 2.5;
-    const wall = 0.1;
-    const floorY = -h / 2 + 0.12;
-    const wallH = h * 0.72;
-    const floor = this.rbox(tw, wall, depth, inner, 0.02);
-    floor.position.set(0, floorY, -depth / 2 - 0.1);
-    floor.castShadow = false;
-    root.add(floor);
-    const back = this.rbox(tw, wallH, wall, inner, 0.02);
-    back.position.set(0, floorY + wallH / 2, -depth - 0.1);
-    back.castShadow = false;
-    root.add(back);
-    for (const sx of [-1, 1]) {
-      const side = this.rbox(wall, wallH, depth, inner, 0.02);
-      side.position.set((sx * tw) / 2, floorY + wallH / 2, -depth / 2 - 0.1);
-      side.castShadow = false;
-      root.add(side);
-    }
-    this.addDrawerClutter(root, tw, floorY);
-    this.scene.add(root);
-    return { root, closedZ, maxOpen: 2.7, open: 0, target: 0, counted: false, slotY: floorY + 0.3, slotZ: -depth / 2 };
-  }
-
-  // Loose stationery resting in a drawer — the "more items" the critter nestles
-  // among. These ride with the tray (children of root) and aren't grabbed in v1.
-  private addDrawerClutter(root: THREE.Group, tw: number, floorY: number): void {
-    for (let i = 0; i < 3; i++) {
-      const pen = this.cyl(0.05, 0.05, 1.1, this.plastic(PAL.pen[i % PAL.pen.length]!), 8);
-      pen.rotation.z = Math.PI / 2;
-      pen.rotation.y = (Math.random() - 0.5) * 0.6;
-      pen.position.set((Math.random() - 0.5) * (tw - 0.7), floorY + 0.08, -0.55 - i * 0.32);
-      pen.castShadow = false;
-      root.add(pen);
-    }
-    const pad = this.rbox(0.72, 0.14, 0.72, this.matte(0xf2d65a), 0.02);
-    pad.position.set(-tw / 2 + 0.5, floorY + 0.1, -1.75);
-    pad.rotation.y = 0.3;
-    pad.castShadow = false;
-    root.add(pad);
-    const eraser = this.rbox(0.42, 0.16, 0.24, this.matte(0xd77bb0), 0.04);
-    eraser.position.set(tw / 2 - 0.55, floorY + 0.11, -1.5);
-    eraser.rotation.y = -0.4;
-    eraser.castShadow = false;
-    root.add(eraser);
-    for (let i = 0; i < 4; i++) {
-      const clip = this.mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 10, Math.PI * 1.5), this.metal(0xb9c2cc), false);
-      clip.position.set(0.3 + (Math.random() - 0.5) * 0.5, floorY + 0.04, -1.0 + (Math.random() - 0.5) * 0.5);
-      clip.rotation.x = Math.PI / 2 + Math.random();
-      root.add(clip);
-    }
+    const box = this.rbox(3.4, 3.3, 6.6, this.wood(PAL.cabinet), 0.06);
+    box.position.set(6.0, -1.95, 0);
+    box.castShadow = false;
+    this.scene.add(box);
   }
 
   // ---- prop builders (each sets userData.phys) --------------------------
@@ -1383,7 +1293,6 @@ export class DeskGame {
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
       p.fallen = false;
-      p.righting = false;
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
@@ -1392,13 +1301,6 @@ export class DeskGame {
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
-    // Slide every drawer shut for a fresh hunt.
-    for (const d of this.drawers) {
-      d.open = 0;
-      d.target = 0;
-      d.counted = false;
-      d.root.position.z = d.closedZ;
-    }
 
     // Reset interactive-item state: lamp back on, mug un-spilled, clear puddles.
     this.lampOn = true;
@@ -1422,23 +1324,14 @@ export class DeskGame {
     this.critter.visible = true;
     this.scene.add(this.critter);
 
-    // Search zones scale with rarity: Common = desktop only; Rare adds the top
-    // drawer; Legendary adds both. Rarer critters get more places to be.
-    const drawerZones = species.rarity === 'Legendary' ? this.drawers.length : species.rarity === 'Rare' ? 1 : 0;
-    if (drawerZones > 0 && Math.random() < 0.5) {
-      // Nestle inside a drawer (a child of its root, so it rides the slide). It
-      // stays occluded by the desktop overhang until the drawer is pulled out.
-      const d = this.drawers[Math.floor(Math.random() * drawerZones)]!;
-      this.critter.position.set((Math.random() - 0.5) * 1.2, d.slotY, d.slotZ + (Math.random() - 0.5) * 0.4);
-      d.root.add(this.critter);
-    } else {
-      // Hide behind a tall prop, weighted 70% toward the clue's category.
-      const hideable = this.props.filter((p) => p.canHide);
-      const liked = hideable.filter((p) => p.category === species.likes);
-      const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
-      const spot = pool[Math.floor(Math.random() * pool.length)]!;
-      this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
-    }
+    // Hide behind a tall prop, weighted 70% toward the clue's category. Every
+    // hiding spot is now on the desktop (the drawers are gone), so difficulty
+    // between tiers comes purely from DIFF: rarer = smaller and hints later.
+    const hideable = this.props.filter((p) => p.canHide);
+    const liked = hideable.filter((p) => p.category === species.likes);
+    const pool = liked.length && Math.random() < 0.7 ? liked : hideable;
+    const spot = pool[Math.floor(Math.random() * pool.length)]!;
+    this.critter.position.set(spot.homeX + (Math.random() - 0.5) * 0.4, 0.38, spot.homeZ - 0.62);
   }
 
   private onDown(e: PointerEvent): void {
@@ -1447,7 +1340,6 @@ export class DeskGame {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const targets: THREE.Object3D[] = this.props.map((p) => p.group);
     targets.push(this.critter);
-    for (const d of this.drawers) targets.push(d.root);
     if (this.deskOccluder) targets.push(this.deskOccluder);
     const hit = this.raycaster.intersectObjects(targets, true)[0];
     if (!hit) return;
@@ -1459,15 +1351,10 @@ export class DeskGame {
       this.doCatch();
       return;
     }
-    if (kind === 'drawer') {
-      this.toggleDrawer(owner);
-      return;
-    }
     const prop = this.props.find((p) => p.group === owner);
     if (!prop) return;
     if (prop.fallen) return; // a prop knocked off the desk stays down — not pickable
     this.grabbed = prop;
-    prop.righting = false;
     prop.body.type = CANNON.Body.KINEMATIC;
     prop.body.wakeUp();
     prop.body.velocity.setZero();
@@ -1484,21 +1371,6 @@ export class DeskGame {
     this.downX = e.clientX;
     this.downY = e.clientY;
     this.dragging = false;
-  }
-
-  // Tap a drawer to slide it open (or shut). Opening one is a rummage move,
-  // counted once — the same currency as shoving a prop aside.
-  private toggleDrawer(root: THREE.Object3D): void {
-    const d = this.drawers.find((x) => x.root === root);
-    if (!d) return;
-    const opening = d.target < 0.5;
-    d.target = opening ? 1 : 0;
-    sfx.rustle();
-    if (opening && !d.counted) {
-      d.counted = true;
-      this.moves += 1;
-      this.onMoves(this.moves);
-    }
   }
 
   // ---- interactive items -------------------------------------------------
@@ -1633,17 +1505,12 @@ export class DeskGame {
     if (this.grabbed) {
       const prop = this.grabbed;
       this.grabbed = null;
-      // If it isn't back to its upright default yet, keep standing it up on its
-      // own (kinematic) until it gets there; otherwise return it to physics.
-      this.tmpQuat.setFromEuler(0, prop.homeRotY, 0);
-      const q = prop.body.quaternion;
-      const dot = Math.abs(q.x * this.tmpQuat.x + q.y * this.tmpQuat.y + q.z * this.tmpQuat.z + q.w * this.tmpQuat.w);
-      if (dot < 0.9995 && !prop.fallen) {
-        prop.righting = true;
-      } else {
-        prop.body.type = CANNON.Body.DYNAMIC;
-        prop.body.wakeUp();
-      }
+      // Hand it straight back to physics in whatever pose it's in. Props used to
+      // slerp themselves back upright on release, which meant nothing you knocked
+      // over ever STAYED over — the mess undid itself and the physics read as
+      // fake. A toppled prop now stays toppled for the rest of the hunt.
+      prop.body.type = CANNON.Body.DYNAMIC;
+      prop.body.wakeUp();
       if (this.dragging) {
         sfx.drop();
       } else if (prop.interact) {
@@ -1807,31 +1674,12 @@ export class DeskGame {
       held.b.angularVelocity.setZero();
     }
 
-    // Stand up any prop righting itself: ease its pose toward the default upright
-    // orientation and desk-top height, then hand it back to physics.
-    for (const p of this.props) {
-      if (!p.righting) continue;
-      const b = p.body;
-      this.tmpQuat.setFromEuler(0, p.homeRotY, 0);
-      b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
-      b.position.y += (DESK_TOP - b.position.y) * Math.min(1, dt * 6);
-      b.velocity.setZero();
-      b.angularVelocity.setZero();
-      const q = b.quaternion;
-      const dot = Math.abs(q.x * this.tmpQuat.x + q.y * this.tmpQuat.y + q.z * this.tmpQuat.z + q.w * this.tmpQuat.w);
-      if (dot > 0.9995) {
-        p.righting = false;
-        b.type = CANNON.Body.DYNAMIC;
-        b.wakeUp();
-      }
-    }
-
     // Sync meshes. Render from cannon-es' interpolated pose so tumbling props
-    // glide smoothly between fixed physics substeps instead of stepping. A prop
-    // that's grabbed or righting is posed directly above, so read its raw pose.
+    // glide smoothly between fixed physics substeps instead of stepping. A
+    // grabbed prop is posed directly above, so read its raw pose.
     for (const p of this.props) {
       const b = p.body;
-      const raw = p === this.grabbed || p.righting;
+      const raw = p === this.grabbed;
       const pos = raw ? b.position : b.interpolatedPosition;
       const q = raw ? b.quaternion : b.interpolatedQuaternion;
       p.group.position.set(pos.x, pos.y, pos.z);
@@ -1843,12 +1691,6 @@ export class DeskGame {
       }
     }
 
-    // Ease each drawer along its rail toward open/closed. Its contents (and any
-    // critter hiding inside) are children of the root, so they slide with it.
-    for (const d of this.drawers) {
-      d.open += (d.target - d.open) * Math.min(1, dt * 9);
-      d.root.position.z = d.closedZ + d.open * d.maxOpen;
-    }
 
     // Lamp switch: ease the room lighting toward the on/off target.
     this.lightLevel += (this.lightTarget - this.lightLevel) * Math.min(1, dt * 6);
