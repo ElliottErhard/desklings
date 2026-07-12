@@ -28,8 +28,7 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'drawer' | 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void; messy?: () => void; messed: boolean };
-type MessKind = 'pen' | 'paper' | 'soil' | 'tissue';
+type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
 type Drawer = { group: THREE.Group; open: boolean; counted: boolean; closedZ: number; openZ: number; cavity: THREE.Vector3; hides: boolean };
 
 const START_LIVES = 3;
@@ -99,6 +98,8 @@ export class DeskGame {
   private phoneCanvas: HTMLCanvasElement | null = null;
   private phoneTex: THREE.CanvasTexture | null = null;
   private screenMat: THREE.MeshStandardMaterial | null = null;
+  private stickyCanvas: HTMLCanvasElement | null = null;
+  private stickyTex: THREE.CanvasTexture | null = null;
   private screenPulse = 0;
   private mugProp: Prop | null = null;
   private mugSpilled = false;
@@ -109,11 +110,7 @@ export class DeskGame {
   private typedText = '';
   private currentClue = '';
   private plantFoliage: THREE.Group | null = null;
-  private tissuePop: THREE.Mesh | null = null;
-  private tissueBaseY = 0.82;
   private speakerCones: THREE.Mesh[] = [];
-  // Debris that accumulates on the desk as you rummage (persists until a new hunt).
-  private messPile: THREE.Object3D[] = [];
 
   private critter!: THREE.Group;
   private critterBody: THREE.Mesh | null = null;
@@ -397,6 +394,41 @@ export class DeskGame {
 
   // The monitor "desktop": wallpaper + taskbar + a sticky note with today's
   // clue (diegetic). Redrawn once per hunt — no per-frame cost.
+  // The clue sticky note, drawn onto its own texture (separate from the screen).
+  private drawSticky(clue: string): void {
+    const c = this.stickyCanvas;
+    if (!c || !this.stickyTex) return;
+    const x = c.getContext('2d')!;
+    const W = c.width;
+    const H = c.height;
+    x.fillStyle = '#f2dd7e';
+    x.fillRect(0, 0, W, H);
+    x.fillStyle = '#e5c95f';
+    x.beginPath();
+    x.moveTo(W, H - 44);
+    x.lineTo(W, H);
+    x.lineTo(W - 44, H);
+    x.fill();
+    x.fillStyle = '#4a3f22';
+    x.font = 'italic 23px Georgia, serif';
+    x.textAlign = 'center';
+    const words = clue.split(' ');
+    let line = '';
+    let ly = 46;
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (x.measureText(test).width > W - 28 && line) {
+        x.fillText(line, W / 2, ly);
+        ly += 30;
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    if (line) x.fillText(line, W / 2, ly);
+    this.stickyTex.needsUpdate = true;
+  }
+
   private drawScreen(clue: string): void {
     this.currentClue = clue;
     const c = this.screenCanvas;
@@ -448,38 +480,8 @@ export class DeskGame {
       x.arc(388 + sx, 236, 3, 0, Math.PI * 2);
       x.fill();
     }
-    // Sticky note with the clue.
-    x.save();
-    x.translate(514, 84);
-    x.rotate(0.05);
-    x.fillStyle = 'rgba(0,0,0,0.28)';
-    x.fillRect(-74, -64, 152, 140);
-    x.fillStyle = '#f2dd7e';
-    x.fillRect(-78, -68, 152, 140);
-    x.fillStyle = '#e5c95f';
-    x.beginPath();
-    x.moveTo(74, 44);
-    x.lineTo(74, 72);
-    x.lineTo(46, 72);
-    x.fill();
-    x.fillStyle = '#4a3f22';
-    x.font = 'italic 17px Georgia, serif';
-    x.textAlign = 'center';
-    const words = clue.split(' ');
-    let line = '';
-    let ly = -40;
-    for (const word of words) {
-      const test = line ? `${line} ${word}` : word;
-      if (x.measureText(test).width > 130 && line) {
-        x.fillText(line, -2, ly);
-        ly += 22;
-        line = word;
-      } else {
-        line = test;
-      }
-    }
-    if (line) x.fillText(line, -2, ly);
-    x.restore();
+    // (The clue sticky note is a separate mesh in front of the screen — see
+    // buildMonitor/drawSticky — so the monitor's tap-flare doesn't wash it out.)
     // Typed text (a little editor window) — grows as you tap the keyboard.
     if (this.typedText) {
       x.fillStyle = 'rgba(16,20,30,0.9)';
@@ -625,7 +627,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false, messed: false };
+    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -669,19 +671,16 @@ export class DeskGame {
     const keyboard = place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
     keyboard.interact = () => this.typeKeyboard();
     this.keyboardBody = keyboard.body;
-    place(this.buildMouse(), 2.9, 1.55, 'tech', false, -0.15);
+    // Rotated so the scroll wheel sits at the front (toward the screen).
+    place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
     const phone = place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
     phone.interact = () => this.buzzPhone(phone);
-    const papers = place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
-    papers.messy = () => this.spawnMess('paper', papers.body.position, 3);
-    const penHolder = place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
-    penHolder.messy = () => this.spawnMess('pen', penHolder.body.position, 5);
+    place(this.buildPapers(), 1.5, -0.3, 'paper', false, -0.2);
+    place(this.buildPenHolder(), -2.7, 0.7, 'paper', true, 0.1);
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
     this.mugProp = place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
     place(this.buildBottle(), 4.5, 0.7, 'warm', true);
-    const tissue = place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
-    tissue.interact = () => this.popTissue();
-    tissue.messy = () => this.spawnMess('tissue', tissue.body.position, 2);
+    place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
     // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
     // rummaging here costs you more moves/mess. The bottom one is the hide spot.
     [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
@@ -695,9 +694,7 @@ export class DeskGame {
     speaker.interact = () => this.thumpSpeaker();
     const plant = place(this.buildPlant(), 5.0, -2.55, 'green', true);
     plant.interact = () => this.swayPlant();
-    plant.messy = () => this.spawnMess('soil', plant.body.position, 8);
-    const cactus = place(this.buildCactus(), 6.5, 1.5, 'green', true);
-    cactus.messy = () => this.spawnMess('soil', cactus.body.position, 6);
+    place(this.buildCactus(), 6.5, 1.5, 'green', true);
 
     // A real pull-out drawer in the desk's front-right apron — extra hiding spot.
     this.buildDeskDrawer(3.9);
@@ -737,6 +734,18 @@ export class DeskGame {
     const screen = this.mesh(new THREE.PlaneGeometry(4.9, 2.7), screenMat, false);
     screen.position.set(0, 2.35, 0.17);
     g.add(screen);
+    // Clue sticky note: its own mesh in front of the screen with fixed emissive,
+    // so the tap-flare never washes it out.
+    this.stickyCanvas = document.createElement('canvas');
+    this.stickyCanvas.width = 220;
+    this.stickyCanvas.height = 200;
+    this.stickyTex = new THREE.CanvasTexture(this.stickyCanvas);
+    this.stickyTex.colorSpace = THREE.SRGBColorSpace;
+    this.drawSticky('Something rustled in here…');
+    const sticky = this.mesh(new THREE.PlaneGeometry(1.16, 1.05), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: this.stickyTex, emissiveIntensity: 0.85, roughness: 0.6 }), false);
+    sticky.position.set(1.49, 3.06, 0.19);
+    sticky.rotation.z = 0.05;
+    g.add(sticky);
     const led = this.mesh(new THREE.CircleGeometry(0.035, 10), this.glow(0x7fd0a0, 1.4), false);
     led.position.set(2.35, 0.95, 0.17);
     g.add(led);
@@ -967,8 +976,6 @@ export class DeskGame {
     const tissue = this.rbox(0.44, 0.28, 0.16, this.matte(0xffffff), 0.06);
     tissue.position.y = 0.82;
     g.add(tissue);
-    this.tissuePop = tissue;
-    this.tissueBaseY = 0.82;
     g.userData.phys = { hx: 0.7, hy: 0.42, hz: 0.48, mass: 1 };
     return g;
   }
@@ -1285,12 +1292,12 @@ export class DeskGame {
     this.onStatus('');
     this.clearHint();
     this.drawScreen(clueFor(species));
+    this.drawSticky(clueFor(species));
 
     // Reset every prop to its home resting pose + orientation (from the stored
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
       p.fallen = false;
-      p.messed = false;
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
@@ -1313,11 +1320,8 @@ export class DeskGame {
     this.steamT = 0;
     for (const obj of this.ephemera) obj.removeFromParent();
     this.ephemera = [];
-    for (const obj of this.messPile) obj.removeFromParent();
-    this.messPile = [];
     if (this.phoneCanvas) this.drawPhone(null);
     this.typedText = '';
-    if (this.tissuePop) this.tissuePop.position.y = this.tissueBaseY;
     if (this.plantFoliage) this.plantFoliage.rotation.z = 0;
     for (const cone of this.speakerCones) cone.scale.setScalar(1);
     for (const key of this.keyKeys) key.position.y = 0.25;
@@ -1476,14 +1480,6 @@ export class DeskGame {
     sfx.rustle();
   }
 
-  // Tap the tissue box → a tissue pops up.
-  private popTissue(): void {
-    const t = this.tissuePop;
-    if (!t) return;
-    this.tweens.push({ target: t.position, fromX: t.position.x, fromY: t.position.y, fromZ: t.position.z, toX: t.position.x, toY: this.tissueBaseY + 0.22, toZ: t.position.z, t: 0, dur: 0.2, ease: easeOutBack });
-    sfx.pop();
-  }
-
   // Tap the speaker → the cones pulse with a bass thump.
   private thumpSpeaker(): void {
     for (const c of this.speakerCones) {
@@ -1493,37 +1489,6 @@ export class DeskGame {
       });
     }
     sfx.thump();
-  }
-
-  // ---- desk mess ---------------------------------------------------------
-
-  private makeDebris(kind: MessKind): THREE.Mesh {
-    if (kind === 'pen') return this.cyl(0.04, 0.04, 1.1, this.plastic(PAL.pen[Math.floor(Math.random() * PAL.pen.length)]!), 6);
-    if (kind === 'paper') return this.rbox(0.9 + Math.random() * 0.3, 0.02, 1.1, this.matte(PAL.paper), 0.02);
-    if (kind === 'tissue') return this.rbox(0.42, 0.12, 0.42, this.matte(0xffffff), 0.06);
-    return this.mesh(new THREE.SphereGeometry(0.05 + Math.random() * 0.05, 6, 5), this.matte(0x2a1f16)); // soil crumb
-  }
-
-  // Signature mess for an item: debris bursts out and settles on the desk,
-  // where it stays — so the desk gets messier the more you rummage.
-  private spawnMess(kind: MessKind, at: CANNON.Vec3, count: number): void {
-    const restY = DESK_TOP + (kind === 'pen' ? 0.04 : kind === 'soil' ? 0.05 : 0.03);
-    for (let i = 0; i < count; i++) {
-      const d = this.makeDebris(kind);
-      d.castShadow = false;
-      const a = Math.random() * Math.PI * 2;
-      const r = 0.4 + Math.random() * 1.5;
-      const tx = clamp(at.x + Math.cos(a) * r, -7, 7);
-      const tz = clamp(at.z + Math.sin(a) * r, -3, 3);
-      d.position.set(at.x, at.y + 0.35, at.z);
-      if (kind === 'pen') d.rotation.set(Math.PI / 2, Math.random() * Math.PI, 0);
-      else if (kind === 'soil') d.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-      else d.rotation.set(0, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3);
-      this.scene.add(d);
-      this.messPile.push(d);
-      this.tweens.push({ target: d.position, fromX: at.x, fromY: at.y + 0.35, fromZ: at.z, toX: tx, toY: restY, toZ: tz, t: 0, dur: 0.5 + Math.random() * 0.35, ease: easeOutCubic });
-    }
-    sfx.rustle();
   }
 
   // Coffee spills into a spreading puddle when the mug tips over.
@@ -1572,11 +1537,6 @@ export class DeskGame {
         this.onMoves(this.moves);
       }
       sfx.grab();
-      // Disturbing a messy item once spills its signature debris.
-      if (prop.messy && !prop.messed) {
-        prop.messed = true;
-        prop.messy();
-      }
     }
     if (!this.rayToPlane(e)) return;
     // Allow dragging slightly past the desk edges — release it there and it
