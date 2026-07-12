@@ -108,10 +108,23 @@ the player peek behind cover without moving anything.
 The ~17 props are **cannon-es rigid bodies** (pure JS, no wasm — chosen over Rapier
 to avoid wasm-bundling risk in the Devvit webview). They collide (no clipping), get
 shoved, and can be knocked/dragged off the desk. Design:
-- Each `build*()` sets `group.userData.phys = {hx,hy,hz,mass}`; `register()` creates
-  a DYNAMIC body with a Box collider **offset up by `hy`** (body origin = desk-contact
-  point = the visual group origin, so mesh↔body sync is 1:1 and bodies are bottom-heavy
-  = stable). Desk = one STATIC box (half 8/0.25/3.6), top at y=0.25 (`DESK_TOP`).
+- Each `build*()` sets `group.userData.phys = {hx,hy,hz,mass}`. **The body origin is
+  the prop's CENTRE; the visual group's origin is its BASE.** `register()` therefore
+  re-centres the colliders (`- hy`) and spawns the body at `baseY + hy`, and the mesh
+  sync in `update()` walks back down `hy` **along the prop's own up axis** (rotated —
+  a prop on its side is offset sideways, not down).
+  **Do not "simplify" this by offsetting the shapes up so body origin == group origin.**
+  That was the old design (it claimed "bottom-heavy = stable") and it is a BUG:
+  cannon-es has no centre-of-mass offset — the body origin IS the centre of mass — so
+  stacking the shapes above it puts all the mass at the prop's base and makes every
+  prop a weeble. Tilt one and gravity generates a restoring torque that stands it back
+  up; knocked-over props (worst on tall round ones — the bottle, the cactus) visibly
+  popped upright. Fixed 2026-07-12. Desk = one STATIC box (half 8/0.25/3.6), top at
+  y=0.25 (`DESK_TOP`).
+- A **grabbed** prop still eases upright while you drag it (the slerp in `update()`),
+  because the kinematic drag pins it to a fixed height on the desk plane. That's
+  deliberate: picking a thing up and setting it down straightens it. Props knocked
+  over by *other* props stay down.
 - **Grab = kinematic**: on grab the body becomes KINEMATIC and is slid on the desk
   plane at y=`DESK_TOP` (pushes dynamic neighbours); on release → DYNAMIC (settles).
   Drag is clamped to just past the desk edges so you *can* drop things off.

@@ -28,7 +28,10 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'clutter';
-type Prop = { group: THREE.Group; body: CANNON.Body; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
+// `hy` is the prop's half-height. The BODY origin sits at the prop's centre (so
+// the centre of mass is in the middle and it topples honestly), while the VISUAL
+// group's origin is at its base — hence every mesh sync offsets down by hy.
+type Prop = { group: THREE.Group; body: CANNON.Body; hy: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; fallen: boolean; interact?: () => void };
 
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
@@ -74,6 +77,7 @@ export class DeskGame {
   private deskOccluder: THREE.Mesh | null = null;
   private grabbed: Prop | null = null;
   private readonly tmpQuat = new CANNON.Quaternion();
+  private readonly tmpOff = new THREE.Vector3();
   private grabOffX = 0;
   private grabOffZ = 0;
   private dragTX = 0;
@@ -553,11 +557,20 @@ export class DeskGame {
     body.sleepTimeLimit = 0.4;
     // Match colliders to the visual shape (cylinders/spheres for round props);
     // fall back to a single box sized from hx/hy/hz for the boxy ones.
-    const cols: Collider[] = phys.cols ?? [{ t: 'box', hx: phys.hx, hy: phys.hy, hz: phys.hz, y: phys.hy }];
+    //
+    // Colliders are authored in the VISUAL frame, where y is measured up from the
+    // prop's base. They must be re-centred onto the body origin (hence `- hy`).
+    // cannon-es has no centre-of-mass offset: the body origin IS the centre of
+    // mass. Leaving the shapes stacked above the origin puts all the mass at the
+    // prop's base and turns it into a weeble — tilt it and gravity generates a
+    // restoring torque that stands it back up. That's what made knocked-over
+    // props (worst on tall round ones: the bottle, the cactus) pop upright.
+    const hy = phys.hy;
+    const cols: Collider[] = phys.cols ?? [{ t: 'box', hx: phys.hx, hy, hz: phys.hz, y: hy }];
     for (const c of cols) {
-      body.addShape(makeShape(c), new CANNON.Vec3(c.x ?? 0, c.y ?? 0, c.z ?? 0));
+      body.addShape(makeShape(c), new CANNON.Vec3(c.x ?? 0, (c.y ?? 0) - hy, c.z ?? 0));
     }
-    body.position.set(x, baseY, z);
+    body.position.set(x, baseY + hy, z);
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
     body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
       const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
@@ -570,7 +583,7 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
+    const prop: Prop = { group, body, hy, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -1297,7 +1310,8 @@ export class DeskGame {
       p.body.wakeUp();
       p.body.velocity.setZero();
       p.body.angularVelocity.setZero();
-      p.body.position.set(p.homeX, p.homeY, p.homeZ);
+      // homeY is the prop's BASE height; the body origin is its centre.
+      p.body.position.set(p.homeX, p.homeY + p.hy, p.homeZ);
       p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
     }
 
@@ -1447,7 +1461,7 @@ export class DeskGame {
   }
 
   // Coffee spills into a spreading puddle when the mug tips over.
-  private spillMug(at: CANNON.Vec3): void {
+  private spillMug(at: THREE.Vector3): void {
     const puddle = this.mesh(new THREE.CircleGeometry(0.75, 24), new THREE.MeshStandardMaterial({ color: PAL.coffee, roughness: 0.15, metalness: 0.1 }), false);
     puddle.rotation.x = -Math.PI / 2;
     puddle.position.set(at.x, DESK_TOP + 0.02, at.z);
@@ -1459,7 +1473,7 @@ export class DeskGame {
   }
 
   // A little wisp of steam rising off the coffee.
-  private spawnSteam(at: CANNON.Vec3): void {
+  private spawnSteam(at: THREE.Vector3): void {
     const sx = at.x + (Math.random() - 0.5) * 0.24;
     const sz = at.z + (Math.random() - 0.5) * 0.24;
     const puff = this.mesh(new THREE.SphereGeometry(0.12, 8, 8), new THREE.MeshBasicMaterial({ color: 0xf4efe6, transparent: true, opacity: 0.16, depthWrite: false }), false);
@@ -1648,7 +1662,7 @@ export class DeskGame {
     // force. Then, after the step, snap it back onto its exact bounded target so
     // the object in your hand renders dead-steady (no shake). Speed is bounded
     // so fast flicks don't tunnel through neighbours.
-    let held: { b: CANNON.Body; tx: number; tz: number } | null = null;
+    let held: { b: CANNON.Body; tx: number; tz: number; hy: number } | null = null;
     if (this.grabbed && dt > 0) {
       const b = this.grabbed.body;
       const dx = this.dragTX - b.position.x;
@@ -1663,13 +1677,15 @@ export class DeskGame {
       // Ease the held prop upright toward its default pose rather than snapping.
       this.tmpQuat.setFromEuler(0, this.grabbed.homeRotY, 0);
       b.quaternion.slerp(this.tmpQuat, Math.min(1, dt * 5), b.quaternion);
-      held = { b, tx, tz };
+      held = { b, tx, tz, hy: this.grabbed.hy };
     }
 
     this.world.step(1 / 60, dt, 3);
 
     if (held) {
-      held.b.position.set(held.tx, DESK_TOP, held.tz);
+      // Body origin is the prop's centre, so a prop resting ON the desk has its
+      // origin one half-height above the surface.
+      held.b.position.set(held.tx, DESK_TOP + held.hy, held.tz);
       held.b.velocity.setZero();
       held.b.angularVelocity.setZero();
     }
@@ -1682,8 +1698,12 @@ export class DeskGame {
       const raw = p === this.grabbed;
       const pos = raw ? b.position : b.interpolatedPosition;
       const q = raw ? b.quaternion : b.interpolatedQuaternion;
-      p.group.position.set(pos.x, pos.y, pos.z);
       p.group.quaternion.set(q.x, q.y, q.z, q.w);
+      // The body origin is the prop's centre but the group's origin is its base,
+      // so walk back down half a height ALONG THE PROP'S OWN UP AXIS (rotated —
+      // a prop lying on its side is offset sideways, not downward).
+      this.tmpOff.set(0, -p.hy, 0).applyQuaternion(p.group.quaternion);
+      p.group.position.set(pos.x + this.tmpOff.x, pos.y + this.tmpOff.y, pos.z + this.tmpOff.z);
       // Count a fall once — the prop then rests on the floor (stays down).
       if (!p.fallen && b.position.y < FALL_Y && this.state === 'searching') {
         p.fallen = true;
@@ -1715,15 +1735,18 @@ export class DeskGame {
     if (this.mugProp && this.state === 'searching') {
       const b = this.mugProp.body;
       const up = this.uprightness(b);
+      // Spill/steam off the mug's BASE (group origin), not its body origin —
+      // the latter is now half a mug up, which would float the steam.
+      const at = this.mugProp.group.position;
       if (!this.mugSpilled && up < 0.4) {
         this.mugSpilled = true;
-        this.spillMug(b.position);
+        this.spillMug(at);
       }
       if (!this.mugSpilled && up > 0.8) {
         this.steamT -= dt;
         if (this.steamT <= 0) {
           this.steamT = 0.5;
-          this.spawnSteam(b.position);
+          this.spawnSteam(at);
         }
       }
     }
