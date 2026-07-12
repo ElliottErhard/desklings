@@ -696,6 +696,9 @@ export class DeskGame {
     place(this.buildJar(0x7e9c86), 1.9, -2.6, 'green', true);
     place(this.buildTape(), -2.0, -2.4, 'paper', true, 0.3);
     place(this.buildDie(), 1.0, -3.1, 'paper', false, 0.6);
+    // Front row, nearest the player — the characterful junk.
+    place(this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
+    place(this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
 
     // --- left: books, stationery, the cold corner ---
     const phone = place(this.buildPhone(), -3.8, 1.9, 'tech', false, 0.2);
@@ -736,7 +739,9 @@ export class DeskGame {
     place(this.buildCactus(), 6.0, 1.6, 'green', true);
     place(this.buildCoaster(), 4.0, -0.9, 'warm', false, 0.2);
     place(this.buildJar(0xb5764a), 5.6, 0.4, 'warm', true);
-    place(this.buildSnack(), 4.6, 1.9, 'warm', false, -0.25);
+    // ry turns the banana across the desk (it's modelled along its local Z).
+    place(this.buildBanana(), 4.6, 1.9, 'warm', false, Math.PI / 2 - 0.25);
+    place(this.buildCan(), 3.7, 2.7, 'warm', true, 0.2);
     place(this.buildTape(), 2.7, -1.3, 'paper', true, -0.2);
     place(this.buildClock(), 6.1, -0.6, 'tech', true, -0.3);
     place(this.buildMarker(0xc95a54), 2.9, -0.55, 'paper', false, -0.1);
@@ -927,145 +932,346 @@ export class DeskGame {
   // Cheap, low-poly filler. Each is its own rigid body: this is the "stuff" you
   // shove aside, and every one of them is somewhere the critter could be.
 
-  // A crumpled ball of paper. Rolls beautifully, which is the whole point.
+  // A crumpled ball of paper: an irregular lumpy polyhedron, squashed on random
+  // axes so no two look alike. Rolls beautifully, which is the whole point.
   private buildCrumple(): THREE.Group {
     const g = new THREE.Group();
-    const ball = this.mesh(new THREE.DodecahedronGeometry(0.26, 0), this.matte(PAL.paper));
-    ball.position.y = 0.26;
-    ball.rotation.set(Math.random(), Math.random(), Math.random());
+    const ball = this.mesh(new THREE.DodecahedronGeometry(0.27, 0), this.matte(PAL.paper));
+    ball.position.y = 0.25;
+    ball.scale.set(1, 0.86 + Math.random() * 0.2, 0.92 + Math.random() * 0.16);
+    ball.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
     g.add(ball);
-    g.userData.phys = { hx: 0.26, hy: 0.26, hz: 0.26, mass: 0.2, cols: [{ t: 'sph', r: 0.26, y: 0.26 }] };
+    // A torn corner sticking out — sells "paper" over "rock".
+    const flap = this.rbox(0.22, 0.03, 0.18, this.matte(0xf4eddb), 0.01);
+    flap.position.set(0.16, 0.14, 0.14);
+    flap.rotation.set(0.5, 0.7, 0.3);
+    flap.castShadow = false;
+    g.add(flap);
+    g.userData.phys = { hx: 0.27, hy: 0.25, hz: 0.27, mass: 0.2, cols: [{ t: 'sph', r: 0.26, y: 0.25 }] };
     return g;
   }
 
+  // Pink eraser in a paper sleeve — the sleeve is what makes it read as an eraser
+  // rather than a pink brick.
   private buildEraser(): THREE.Group {
     const g = new THREE.Group();
-    const e = this.rbox(0.5, 0.2, 0.28, this.matte(0xd77bb0), 0.05);
+    const e = this.rbox(0.62, 0.2, 0.3, this.matte(0xe089b4), 0.05);
     e.position.y = 0.1;
     g.add(e);
-    g.userData.phys = { hx: 0.25, hy: 0.1, hz: 0.14, mass: 0.15 };
+    const sleeve = this.rbox(0.26, 0.21, 0.31, this.matte(0x5c7fb8), 0.03);
+    sleeve.position.set(0, 0.1, 0);
+    sleeve.castShadow = false;
+    g.add(sleeve);
+    g.userData.phys = { hx: 0.31, hy: 0.1, hz: 0.15, mass: 0.15 };
     return g;
   }
 
+  // A block of sticky notes with the top sheet peeling up off the pad.
   private buildStickyPad(): THREE.Group {
     const g = new THREE.Group();
-    const pad = this.rbox(0.8, 0.16, 0.8, this.matte(0xe8d271), 0.02);
-    pad.position.y = 0.08;
+    const pad = this.rbox(0.8, 0.14, 0.8, this.matte(0xe8d271), 0.01);
+    pad.position.y = 0.07;
     g.add(pad);
+    const curl = this.rbox(0.78, 0.03, 0.76, this.matte(0xf2e08a), 0.01);
+    curl.position.set(-0.03, 0.16, -0.05);
+    curl.rotation.set(-0.22, 0.06, 0);
+    curl.castShadow = false;
+    g.add(curl);
     g.userData.phys = { hx: 0.4, hy: 0.08, hz: 0.4, mass: 0.3 };
     return g;
   }
 
+  // Spiral-bound notebook: the rings along the spine are the whole tell.
   private buildNotebook(): THREE.Group {
     const g = new THREE.Group();
     const cover = this.rbox(1.5, 0.18, 1.9, this.matte(0x4a5a6b), 0.03);
     cover.position.y = 0.09;
     g.add(cover);
-    const band = this.rbox(0.09, 0.2, 1.9, this.matte(0xc8a45a), 0.02);
-    band.position.set(0.5, 0.1, 0);
-    band.castShadow = false;
-    g.add(band);
+    const pages = this.rbox(1.4, 0.12, 1.8, this.matte(0xe6ddc4), 0.01);
+    pages.position.set(0.04, 0.09, 0);
+    pages.castShadow = false;
+    g.add(pages);
+    const wire = this.metal(0xb9c2cc);
+    for (let i = 0; i < 7; i++) {
+      const ring = this.mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 10), wire, false);
+      ring.rotation.y = Math.PI / 2;
+      ring.position.set(-0.72, 0.09, -0.75 + i * 0.25);
+      g.add(ring);
+    }
     g.userData.phys = { hx: 0.75, hy: 0.09, hz: 0.95, mass: 1.2 };
     return g;
   }
 
+  // A marker lying on its side: barrel, dark cap, and a clip on the cap.
   private buildMarker(color: number): THREE.Group {
     const g = new THREE.Group();
-    // Lying down: a capsule on its side, so it rolls when nudged.
     const body = this.cyl(0.09, 0.09, 0.9, this.plastic(color), 12);
     body.rotation.z = Math.PI / 2;
     body.position.y = 0.09;
     g.add(body);
-    const cap = this.cyl(0.095, 0.095, 0.22, this.plastic(0x2e2e33), 12);
+    const cap = this.cyl(0.095, 0.095, 0.26, this.plastic(0x2e2e33), 12);
     cap.rotation.z = Math.PI / 2;
-    cap.position.set(0.45, 0.09, 0);
+    cap.position.set(0.44, 0.09, 0);
     g.add(cap);
+    const clip = this.rbox(0.2, 0.03, 0.05, this.plastic(0x2e2e33), 0.01);
+    clip.position.set(0.44, 0.19, 0);
+    clip.castShadow = false;
+    g.add(clip);
+    // Conical nib poking out the far end.
+    const nib = this.mesh(new THREE.ConeGeometry(0.06, 0.14, 10), this.matte(0x2a2320), false);
+    nib.rotation.z = Math.PI / 2;
+    nib.position.set(-0.5, 0.09, 0);
+    g.add(nib);
     g.userData.phys = {
-      hx: 0.55, hy: 0.09, hz: 0.09, mass: 0.2,
+      hx: 0.57, hy: 0.09, hz: 0.09, mass: 0.2,
       cols: [{ t: 'sph', r: 0.09, y: 0.09, x: -0.3 }, { t: 'sph', r: 0.09, y: 0.09, x: 0 }, { t: 'sph', r: 0.09, y: 0.09, x: 0.3 }],
     };
     return g;
   }
 
+  // A die — with pips, or it's just a white cube.
   private buildDie(): THREE.Group {
     const g = new THREE.Group();
-    const d = this.rbox(0.3, 0.3, 0.3, this.matte(0xe8e2d4), 0.06);
-    d.position.y = 0.15;
+    const d = this.rbox(0.32, 0.32, 0.32, this.matte(0xe8e2d4), 0.06);
+    d.position.y = 0.16;
     g.add(d);
-    g.userData.phys = { hx: 0.15, hy: 0.15, hz: 0.15, mass: 0.15 };
+    const pipMat = this.matte(0x2a2320);
+    const pip = (x: number, y: number, z: number): void => {
+      const p = this.mesh(new THREE.SphereGeometry(0.032, 8, 8), pipMat, false);
+      p.position.set(x, 0.16 + y, z);
+      g.add(p);
+    };
+    pip(0, 0.16, 0);                                        // 1, top
+    for (const s of [-0.09, 0.09]) pip(0.16, s, s);         // 2, +x face
+    for (const s of [-0.1, 0, 0.1]) pip(s, s, -0.16);       // 3, -z face
+    g.userData.phys = { hx: 0.16, hy: 0.16, hz: 0.16, mass: 0.15 };
     return g;
   }
 
+  // Cork coaster with a raised rim and an old coffee ring stained into it.
   private buildCoaster(): THREE.Group {
     const g = new THREE.Group();
-    const c = this.cyl(0.42, 0.42, 0.09, this.matte(0x6b5a45), 18);
+    const c = this.cyl(0.42, 0.42, 0.09, this.matte(0xa8875a), 18);
     c.position.y = 0.045;
     g.add(c);
+    const ring = this.mesh(new THREE.TorusGeometry(0.3, 0.022, 6, 20), this.matte(0x6b4a30), false);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.092;
+    g.add(ring);
     g.userData.phys = { hx: 0.42, hy: 0.045, hz: 0.42, mass: 0.3, cols: [{ t: 'cyl', rt: 0.42, rb: 0.42, h: 0.09, y: 0.045, seg: 12 }] };
     return g;
   }
 
-  private buildSnack(): THREE.Group {
+  // A banana. Absurd on a desk, which is exactly why it's there.
+  //
+  // ONE smooth swept arc (a partial torus), not a chain of spheres: overlapping
+  // spheres leave visible ribbing along the back and the thing reads as a grub.
+  // Built in a plane and then laid flat, so the stem and tip can be positioned in
+  // easy 2D coordinates on the arc's endpoints.
+  //
+  // NB it lies along its local Z, so it's placed with ry ~ PI/2 to run across the
+  // desk — the collider rotates with the group, so hx/hz stay in the LOCAL frame.
+  private buildBanana(): THREE.Group {
     const g = new THREE.Group();
-    const bar = this.rbox(1.0, 0.18, 0.42, this.matte(0xc0562f), 0.05);
-    bar.position.y = 0.09;
-    g.add(bar);
-    g.userData.phys = { hx: 0.5, hy: 0.09, hz: 0.21, mass: 0.25 };
+    const R = 0.62;
+    const TUBE = 0.115;
+    const ARC = 1.75;
+    const peel = this.matte(0xf2c94c);
+
+    const inner = new THREE.Group();
+    inner.rotation.z = -ARC / 2; // centre the arc about +X
+    const body = this.mesh(new THREE.TorusGeometry(R, TUBE, 10, 24, ARC), peel);
+    inner.add(body);
+    // Endpoints of the arc's centreline, in the same 2D plane.
+    const ends: [number, number][] = [[R, 0], [R * Math.cos(ARC), R * Math.sin(ARC)]];
+    const stem = this.cyl(0.032, 0.05, 0.16, this.matte(0x6b5a2f), 8);
+    stem.position.set(ends[0]![0] + 0.04, ends[0]![1] - 0.06, 0);
+    stem.rotation.z = 1.2;
+    inner.add(stem);
+    const tip = this.mesh(new THREE.SphereGeometry(0.05, 8, 8), this.matte(0x5c4a28), false);
+    tip.position.set(ends[1]![0], ends[1]![1], 0);
+    inner.add(tip);
+
+    const flat = new THREE.Group();
+    flat.rotation.x = -Math.PI / 2;                       // lay the plane down onto the desk
+    flat.position.set(-R * (1 + Math.cos(ARC / 2)) / 2, TUBE, 0); // centre + rest on the surface
+    flat.add(inner);
+    g.add(flat);
+
+    const half = R * Math.sin(ARC / 2) + TUBE;            // half-length along local Z
+    // Deliberately a BOX collider, not the sphere-chain the shape suggests: a chain
+    // of spheres rolls forever (it never came to rest and never slept — it just
+    // crept across the desk). A banana shouldn't behave like a marble.
+    g.userData.phys = { hx: 0.2, hy: TUBE, hz: half, mass: 0.3 };
     return g;
   }
 
+  // A rubber duck. Every desk has one and nobody can explain why.
+  private buildDuck(): THREE.Group {
+    const g = new THREE.Group();
+    const yellow = this.plastic(0xf2c318);
+    const body = this.mesh(new THREE.SphereGeometry(0.26, 14, 12), yellow);
+    body.scale.set(1, 0.86, 1.25);
+    body.position.y = 0.24;
+    g.add(body);
+    // Tail flick.
+    const tail = this.mesh(new THREE.ConeGeometry(0.12, 0.2, 8), yellow, false);
+    tail.position.set(0, 0.32, -0.3);
+    tail.rotation.x = -1.1;
+    g.add(tail);
+    const head = this.mesh(new THREE.SphereGeometry(0.17, 12, 10), yellow);
+    head.position.set(0, 0.52, 0.16);
+    g.add(head);
+    const beak = this.mesh(new THREE.ConeGeometry(0.075, 0.18, 8), this.plastic(0xe8863a), false);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.5, 0.33);
+    g.add(beak);
+    for (const ex of [-0.075, 0.075]) {
+      const eye = this.mesh(new THREE.SphereGeometry(0.028, 8, 8), this.matte(0x1b1a1e), false);
+      eye.position.set(ex, 0.57, 0.28);
+      g.add(eye);
+    }
+    g.userData.phys = {
+      hx: 0.26, hy: 0.35, hz: 0.34, mass: 0.35,
+      cols: [{ t: 'sph', r: 0.25, y: 0.25 }, { t: 'sph', r: 0.16, y: 0.52, z: 0.16 }],
+    };
+    return g;
+  }
+
+  // A twisty puzzle cube, permanently unsolved.
+  private buildRubik(): THREE.Group {
+    const g = new THREE.Group();
+    const base = this.rbox(0.46, 0.46, 0.46, this.matte(0x1b1a1e), 0.04);
+    base.position.y = 0.23;
+    g.add(base);
+    const faces = [0xd8493f, 0xe8e2d4, 0x3f7fd8, 0xe8a13f, 0x4fae5a, 0xe8d24f];
+    const dirs: [number, number, number][] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    dirs.forEach((d, i) => {
+      // 3x3 of stickers per face, colours shuffled so it reads as mid-scramble.
+      for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+          const c = faces[(i + Math.abs(a * 3 + b)) % faces.length]!;
+          const tile = this.rbox(0.13, 0.13, 0.13, this.matte(c), 0.02);
+          const off = 0.155;
+          const u = a * 0.15, v = b * 0.15;
+          if (d[0]) tile.position.set(d[0] * 0.24, 0.23 + u, v);
+          else if (d[1]) tile.position.set(u, 0.23 + d[1] * 0.24, v);
+          else tile.position.set(u, 0.23 + v, d[2] * 0.24);
+          tile.scale.set(d[0] ? 0.25 : 1, d[1] ? 0.25 : 1, d[2] ? 0.25 : 1);
+          tile.castShadow = false;
+          void off;
+          g.add(tile);
+        }
+      }
+    });
+    g.userData.phys = { hx: 0.25, hy: 0.25, hz: 0.25, mass: 0.5 };
+    return g;
+  }
+
+  // Energy drink can: one big colour block with a silver top, not stripes — a
+  // banded cylinder reads as a AA battery.
+  private buildCan(): THREE.Group {
+    const g = new THREE.Group();
+    const body = this.cyl(0.26, 0.26, 0.78, this.matte(0xc0392f), 18);
+    body.position.y = 0.42;
+    g.add(body);
+    // Narrow silver waist at the very bottom (the crimped base of a drinks can).
+    const base = this.cyl(0.235, 0.235, 0.06, this.metal(0xb9c2cc), 18);
+    base.position.y = 0.03;
+    g.add(base);
+    const shoulder = this.cyl(0.2, 0.26, 0.1, this.matte(0xc0392f), 18);
+    shoulder.position.y = 0.85;
+    g.add(shoulder);
+    const top = this.cyl(0.2, 0.2, 0.05, this.metal(0xc8ced4), 18);
+    top.position.y = 0.92;
+    g.add(top);
+    const tab = this.rbox(0.13, 0.02, 0.05, this.metal(0x98a0a8), 0.01);
+    tab.position.set(0.04, 0.95, 0);
+    tab.castShadow = false;
+    g.add(tab);
+    g.userData.phys = {
+      hx: 0.26, hy: 0.47, hz: 0.26, mass: 0.5,
+      cols: [{ t: 'cyl', rt: 0.26, rb: 0.26, h: 0.94, y: 0.47, seg: 12 }],
+    };
+    return g;
+  }
+
+  // Roll of tape on a hollow core.
   private buildTape(): THREE.Group {
     const g = new THREE.Group();
-    const roll = this.mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 18), this.plastic(0xcfc3a6));
+    const roll = this.mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 20), this.plastic(0xcfc3a6));
     roll.rotation.y = Math.PI / 2;
     roll.position.y = 0.3;
     g.add(roll);
+    const core = this.cyl(0.19, 0.19, 0.2, this.matte(0xb08a55), 16);
+    core.rotation.z = Math.PI / 2;
+    core.position.y = 0.3;
+    core.castShadow = false;
+    g.add(core);
     g.userData.phys = { hx: 0.14, hy: 0.3, hz: 0.42, mass: 0.4, cols: [{ t: 'sph', r: 0.3, y: 0.3 }] };
     return g;
   }
 
   private buildUsb(): THREE.Group {
     const g = new THREE.Group();
-    const s = this.rbox(0.5, 0.12, 0.2, this.plastic(0x3a3d44), 0.03);
-    s.position.y = 0.06;
+    const s = this.rbox(0.5, 0.14, 0.22, this.plastic(0x3a3d44), 0.03);
+    s.position.y = 0.07;
     g.add(s);
-    const tip = this.rbox(0.18, 0.08, 0.16, this.metal(0xa8b0b8), 0.02);
-    tip.position.set(0.32, 0.06, 0);
+    const tip = this.rbox(0.2, 0.09, 0.17, this.metal(0xa8b0b8), 0.01);
+    tip.position.set(0.33, 0.07, 0);
     g.add(tip);
-    g.userData.phys = { hx: 0.32, hy: 0.06, hz: 0.1, mass: 0.1 };
+    const led = this.mesh(new THREE.SphereGeometry(0.022, 6, 6), this.glow(0x6fe0a0, 0.9), false);
+    led.position.set(-0.2, 0.15, 0);
+    g.add(led);
+    g.userData.phys = { hx: 0.32, hy: 0.07, hz: 0.11, mass: 0.1 };
     return g;
   }
 
+  // A screw-top jar of odds and ends, with a label.
   private buildJar(color: number): THREE.Group {
     const g = new THREE.Group();
     const jar = this.cyl(0.34, 0.34, 0.78, this.plastic(color), 16);
     jar.position.y = 0.39;
     g.add(jar);
-    const lid = this.cyl(0.36, 0.36, 0.12, this.matte(0x3a3d44), 16);
-    lid.position.y = 0.84;
+    const label = this.cyl(0.345, 0.345, 0.3, this.matte(0xe4dcc6), 16);
+    label.position.y = 0.36;
+    label.castShadow = false;
+    g.add(label);
+    const lid = this.cyl(0.37, 0.37, 0.14, this.metal(0x8f6a3f), 16);
+    lid.position.y = 0.85;
     g.add(lid);
     g.userData.phys = {
-      hx: 0.36, hy: 0.45, hz: 0.36, mass: 0.8,
-      cols: [{ t: 'cyl', rt: 0.34, rb: 0.34, h: 0.78, y: 0.39, seg: 12 }, { t: 'cyl', rt: 0.36, rb: 0.36, h: 0.12, y: 0.84, seg: 12 }],
+      hx: 0.37, hy: 0.46, hz: 0.37, mass: 0.8,
+      cols: [{ t: 'cyl', rt: 0.34, rb: 0.34, h: 0.78, y: 0.39, seg: 12 }, { t: 'cyl', rt: 0.37, rb: 0.37, h: 0.14, y: 0.85, seg: 12 }],
     };
     return g;
   }
 
+  // Little desk clock — hands, or it's a disc on a stand.
   private buildClock(): THREE.Group {
     const g = new THREE.Group();
     const face = this.cyl(0.42, 0.42, 0.16, this.plastic(0x2f3238), 20);
     face.rotation.x = Math.PI / 2;
-    face.position.y = 0.44;
+    face.position.y = 0.46;
     g.add(face);
-    const dial = this.cyl(0.34, 0.34, 0.04, this.glow(0xe8e0cc, 0.25), 20);
+    const dial = this.cyl(0.34, 0.34, 0.04, this.matte(0xe8e0cc), 20);
     dial.rotation.x = Math.PI / 2;
-    dial.position.set(0, 0.44, 0.1);
+    dial.position.set(0, 0.46, 0.1);
     dial.castShadow = false;
     g.add(dial);
-    const foot = this.rbox(0.5, 0.14, 0.3, this.plastic(0x2f3238), 0.04);
-    foot.position.y = 0.07;
+    const handMat = this.matte(0x2a2320);
+    const hour = this.rbox(0.04, 0.17, 0.03, handMat, 0.01);
+    hour.position.set(0, 0.53, 0.12);
+    hour.castShadow = false;
+    g.add(hour);
+    const minute = this.rbox(0.22, 0.035, 0.03, handMat, 0.01);
+    minute.position.set(0.09, 0.46, 0.12);
+    minute.castShadow = false;
+    g.add(minute);
+    const foot = this.rbox(0.5, 0.16, 0.3, this.plastic(0x2f3238), 0.04);
+    foot.position.y = 0.08;
     g.add(foot);
-    g.userData.phys = { hx: 0.42, hy: 0.44, hz: 0.2, mass: 0.9 };
+    g.userData.phys = { hx: 0.42, hy: 0.46, hz: 0.2, mass: 0.9 };
     return g;
   }
 
