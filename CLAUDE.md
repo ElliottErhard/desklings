@@ -4,6 +4,46 @@ A cozy hidden-critter game for Reddit's **Games with a Hook** hackathon (Devpost
 deadline **Jul 15 2026**). Built on the official Reddit Devvit Web template, but
 the game is **three.js** (real 3D), not Phaser.
 
+## The seeking loop (2026-07-12 rework) — spec in docs/superpowers/specs/
+The old hunt was a **lookup, not a search**: the clue named a Category, each
+Category held only 2-3 hiding props, so a hunt resolved in ~2 moves — while the
+score and the daily leaderboard (ranked on `score: payload.moves`) told the player
+to touch the desk as LITTLE as possible, i.e. not to use the physics the game is
+built on. The rework:
+
+- **~39 props with real stacks.** Books and loose sheets are individual bodies you
+  excavate a layer at a time (they used to be one welded blob each).
+- **Clues name a REGION** (`left`/`middle`/`right`, `regionOf(x)`), not a category.
+  Categories are now flavour only. Spoiler-proof as before: the region is a fixed
+  species property (`haunt`) so the daily clue is shared, while the exact spot is
+  per-player random, landing in-region ~84% of the time.
+- **Camouflage:** the critter blends `CAMO_MIX` toward the colour of the prop it
+  hides on (`Prop.tint`). Eyes/glints stay emissive — that's why lamp-off is a real
+  tool. **`CAMO_MIX` is the cheapest difficulty dial; turn it down first.**
+- **Hiding spots are VERIFIED, never assumed.** `canHide` is not enough: short props
+  (a crumpled ball, a roll of tape) leave the critter in plain sight, and a hunt
+  that starts with the answer on screen is not a hunt. `start()` raycasts candidate
+  spots (`isOccluded`) and rejects any the player could see, then widens the search
+  ring (region → whole desk) with jitter retries.
+  **`isOccluded` tests the whole camera-ROAM ENVELOPE, not just the resting view** —
+  a spot hidden head-on can otherwise be revealed by sweeping the mouse, i.e. found
+  with zero rummaging. If you change the roam multipliers in `update()`, change the
+  matching offsets in `isOccluded` or this check silently stops meaning anything.
+- **No leaderboard** (product call). The `day:*` sorted set is no longer written and
+  the "beat X% of hunters" line is gone; scoring is personal (time, moves as flavour,
+  PB, streak, Dex). Restore the `zAdd` in `api.ts` to bring ranking back — but rank
+  on TIME, never on moves.
+- **Lives 3 → 5** (`START_LIVES`): a crowded desk sheds props off the edge far more
+  often. The HUD renders `max` hearts — don't hardcode it again.
+
+**Editing the layout — two hard rules.** (1) Keep the x-spread tight; and note the
+limit TIGHTENS as z grows, because front-of-desk props project widest in portrait
+(a box at x -6.2 / z 2.3 fell off a 390x844 frame even though its x was legal).
+(2) Footprints must not overlap at rest, or physics violently shoves them apart on
+step 1. Verify both by projecting/AABB-checking every prop rather than by eye — a
+sliver is enough to break it, and `Prop.hx/hy/hz` (NOT `group.userData.phys`, which
+`register()` overwrites) are the extents to check.
+
 ## Night-desk look pass (2026-07-12) — spec in docs/superpowers/specs/
 The scene now commits HARD to "late-night desk lit by one lamp" instead of a
 dim room. Three sources, no fake sun (`addLights()`):
