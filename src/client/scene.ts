@@ -103,6 +103,14 @@ export class DeskGame {
   private mugSpilled = false;
   private steamT = 0;
   private ephemera: THREE.Object3D[] = [];
+  private keyKeys: THREE.Mesh[] = [];
+  private keyboardBody: CANNON.Body | null = null;
+  private typedText = '';
+  private currentClue = '';
+  private plantFoliage: THREE.Group | null = null;
+  private tissuePop: THREE.Mesh | null = null;
+  private tissueBaseY = 0.82;
+  private speakerCones: THREE.Mesh[] = [];
 
   private critter!: THREE.Group;
   private critterBody: THREE.Mesh | null = null;
@@ -387,6 +395,7 @@ export class DeskGame {
   // The monitor "desktop": wallpaper + taskbar + a sticky note with today's
   // clue (diegetic). Redrawn once per hunt — no per-frame cost.
   private drawScreen(clue: string): void {
+    this.currentClue = clue;
     const c = this.screenCanvas;
     const x = c.getContext('2d')!;
     const w = c.width;
@@ -468,6 +477,19 @@ export class DeskGame {
     }
     if (line) x.fillText(line, -2, ly);
     x.restore();
+    // Typed text (a little editor window) — grows as you tap the keyboard.
+    if (this.typedText) {
+      x.fillStyle = 'rgba(16,20,30,0.9)';
+      x.fillRect(28, h - 92, 300, 54);
+      x.strokeStyle = 'rgba(127,208,160,0.5)';
+      x.lineWidth = 1;
+      x.strokeRect(28, h - 92, 300, 54);
+      x.fillStyle = '#7fd0a0';
+      x.font = '17px monospace';
+      x.textAlign = 'left';
+      x.fillText(`> ${this.typedText}_`, 38, h - 58);
+    }
+
     // Taskbar.
     x.fillStyle = 'rgba(14,15,24,0.92)';
     x.fillRect(0, h - 26, w, 26);
@@ -591,7 +613,10 @@ export class DeskGame {
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
     body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
       const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
-      if (v > 1.6) sfx.knock(Math.min(1, v / 9));
+      if (v <= 1.6) return;
+      const amt = Math.min(1, v / 9);
+      if (body === this.keyboardBody) sfx.clack(amt);
+      else sfx.knock(amt);
     });
     this.world.addBody(body);
     group.userData = { kind, category };
@@ -638,7 +663,9 @@ export class DeskGame {
     // · paper=books,penholder,tissue · warm=mug,lamp,bottle · green=plant,cactus.
     const monitor = place(this.buildMonitor(), 0, -2.2, 'tech', true);
     monitor.interact = () => this.tapMonitor();
-    place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
+    const keyboard = place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
+    keyboard.interact = () => this.typeKeyboard();
+    this.keyboardBody = keyboard.body;
     place(this.buildMouse(), 2.9, 1.55, 'tech', false, -0.15);
     const phone = place(this.buildPhone(), -4.2, 1.6, 'tech', false, 0.2);
     phone.interact = () => this.buzzPhone(phone);
@@ -647,7 +674,8 @@ export class DeskGame {
     place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
     this.mugProp = place(this.buildMug(), 2.7, -0.2, 'warm', true, 0.4);
     place(this.buildBottle(), 4.5, 0.7, 'warm', true);
-    place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
+    const tissue = place(this.buildTissue(), 6.3, -0.6, 'paper', true, 0.1);
+    tissue.interact = () => this.popTissue();
     // A stack of 3 SEPARATE books: shove or lift one and the pile scatters, so
     // rummaging here costs you more moves/mess. The bottom one is the hide spot.
     [PAL.book2, PAL.book1, PAL.book3].forEach((c, i) => {
@@ -657,8 +685,10 @@ export class DeskGame {
     const lamp = place(this.buildLamp(), 6.7, -2.0, 'warm', true, -0.35);
     lamp.interact = () => this.toggleLamp();
     place(this.buildFrame(), -3.4, -2.4, 'dark', true, 0.12);
-    place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
-    place(this.buildPlant(), 5.0, -2.55, 'green', true);
+    const speaker = place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
+    speaker.interact = () => this.thumpSpeaker();
+    const plant = place(this.buildPlant(), 5.0, -2.55, 'green', true);
+    plant.interact = () => this.swayPlant();
     place(this.buildCactus(), 6.5, 1.5, 'green', true);
 
     // A real pull-out drawer in the desk's front-right apron — extra hiding spot.
@@ -720,12 +750,14 @@ export class DeskGame {
     const totalW = cols * (kw + gap) - gap;
     const totalD = rows * (kw + gap) - gap;
     const cap = this.plastic(PAL.keycap);
+    this.keyKeys = [];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const key = this.rbox(kw, 0.1, kw, cap, 0.03);
         key.position.set(-totalW / 2 + c * (kw + gap) + kw / 2, 0.25, -totalD / 2 + r * (kw + gap) + kw / 2);
         key.castShadow = false;
         g.add(key);
+        this.keyKeys.push(key);
       }
     }
     g.userData.phys = { hx: 2.2, hy: 0.16, hz: 0.75, mass: 2.5 };
@@ -820,22 +852,27 @@ export class DeskGame {
     const soil = this.cyl(0.38, 0.38, 0.06, this.matte(0x2a1f16));
     soil.position.y = 0.66;
     g.add(soil);
-    // Leaves: flattened, drooping ellipsoids fanning out — reads leafy, not tent-like.
+    // Foliage lives in its own sub-group (not the physics-synced root) so it can
+    // sway on its own when brushed. Leaves: flattened, drooping ellipsoids.
+    const foliage = new THREE.Group();
+    foliage.position.y = 0.66;
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.3;
       const len = 0.55 + (i % 3) * 0.16;
       const leaf = this.mesh(new THREE.SphereGeometry(0.16, 10, 8), i % 2 ? this.matte(PAL.plant) : this.matte(PAL.plantDark));
       leaf.scale.set(0.55, 0.28, len / 0.16);
       const lean = 0.55 + (i % 3) * 0.25;
-      leaf.position.set(Math.cos(a) * (0.3 + len * 0.55), 0.98 + (1 - lean) * 0.3, Math.sin(a) * (0.3 + len * 0.55));
+      leaf.position.set(Math.cos(a) * (0.3 + len * 0.55), 0.32 + (1 - lean) * 0.3, Math.sin(a) * (0.3 + len * 0.55));
       leaf.rotation.y = -a + Math.PI / 2;
       leaf.rotation.x = lean * 0.55;
-      g.add(leaf);
+      foliage.add(leaf);
     }
     const bud = this.mesh(new THREE.SphereGeometry(0.14, 10, 8), this.matte(PAL.plant));
     bud.scale.y = 1.6;
-    bud.position.y = 1.12;
-    g.add(bud);
+    bud.position.y = 0.46;
+    foliage.add(bud);
+    g.add(foliage);
+    this.plantFoliage = foliage;
     g.userData.phys = {
       hx: 0.44, hy: 0.68, hz: 0.44, mass: 2,
       cols: [
@@ -906,6 +943,7 @@ export class DeskGame {
     tweeter.rotation.x = Math.PI / 2;
     tweeter.position.set(0, 0.5, 0.42);
     g.add(tweeter);
+    this.speakerCones = [grille, tweeter];
     g.userData.phys = { hx: 0.5, hy: 0.75, hz: 0.42, mass: 2 };
     return g;
   }
@@ -921,6 +959,8 @@ export class DeskGame {
     const tissue = this.rbox(0.44, 0.28, 0.16, this.matte(0xffffff), 0.06);
     tissue.position.y = 0.82;
     g.add(tissue);
+    this.tissuePop = tissue;
+    this.tissueBaseY = 0.82;
     g.userData.phys = { hx: 0.7, hy: 0.42, hz: 0.48, mass: 1 };
     return g;
   }
@@ -1265,6 +1305,11 @@ export class DeskGame {
     for (const obj of this.ephemera) obj.removeFromParent();
     this.ephemera = [];
     if (this.phoneCanvas) this.drawPhone(null);
+    this.typedText = '';
+    if (this.tissuePop) this.tissuePop.position.y = this.tissueBaseY;
+    if (this.plantFoliage) this.plantFoliage.rotation.z = 0;
+    for (const cone of this.speakerCones) cone.scale.setScalar(1);
+    for (const key of this.keyKeys) key.position.y = 0.25;
 
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
@@ -1382,6 +1427,61 @@ export class DeskGame {
   private tapMonitor(): void {
     this.screenPulse = 0.5;
     sfx.blip();
+  }
+
+  // Tap the keyboard → a few keys depress with a clack, and letters appear on
+  // the monitor as if you're typing.
+  private typeKeyboard(): void {
+    const n = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      const key = this.keyKeys[Math.floor(Math.random() * this.keyKeys.length)];
+      if (!key) continue;
+      const kx = key.position.x;
+      const kz = key.position.z;
+      key.position.y = 0.25;
+      this.tweens.push({
+        target: key.position, fromX: kx, fromY: 0.25, fromZ: kz, toX: kx, toY: 0.19, toZ: kz, t: 0, dur: 0.05, ease: easeOutCubic,
+        onDone: () => this.tweens.push({ target: key.position, fromX: kx, fromY: 0.19, fromZ: kz, toX: kx, toY: 0.25, toZ: kz, t: 0, dur: 0.12, ease: easeOutCubic }),
+      });
+    }
+    sfx.clack(0.6);
+    const chars = 'asdfghjklqwertyuiop ';
+    this.typedText += chars[Math.floor(Math.random() * chars.length)];
+    if (this.typedText.length > 20) this.typedText = '';
+    this.screenPulse = Math.max(this.screenPulse, 0.18);
+    this.drawScreen(this.currentClue);
+  }
+
+  // Brush the plant → the foliage sways and rustles.
+  private swayPlant(): void {
+    const f = this.plantFoliage;
+    if (!f) return;
+    const rx = f.rotation.x;
+    const ry = f.rotation.y;
+    this.tweens.push({
+      target: f.rotation, fromX: rx, fromY: ry, fromZ: 0, toX: rx, toY: ry, toZ: 0.18, t: 0, dur: 0.12, ease: easeOutCubic,
+      onDone: () => this.tweens.push({ target: f.rotation, fromX: rx, fromY: ry, fromZ: 0.18, toX: rx, toY: ry, toZ: 0, t: 0, dur: 0.7, ease: easeOutBack }),
+    });
+    sfx.rustle();
+  }
+
+  // Tap the tissue box → a tissue pops up.
+  private popTissue(): void {
+    const t = this.tissuePop;
+    if (!t) return;
+    this.tweens.push({ target: t.position, fromX: t.position.x, fromY: t.position.y, fromZ: t.position.z, toX: t.position.x, toY: this.tissueBaseY + 0.22, toZ: t.position.z, t: 0, dur: 0.2, ease: easeOutBack });
+    sfx.pop();
+  }
+
+  // Tap the speaker → the cones pulse with a bass thump.
+  private thumpSpeaker(): void {
+    for (const c of this.speakerCones) {
+      this.tweens.push({
+        target: c.scale, fromX: 1, fromY: 1, fromZ: 1, toX: 1.18, toY: 1.18, toZ: 1.18, t: 0, dur: 0.08, ease: easeOutCubic,
+        onDone: () => this.tweens.push({ target: c.scale, fromX: 1.18, fromY: 1.18, fromZ: 1.18, toX: 1, toY: 1, toZ: 1, t: 0, dur: 0.22, ease: easeOutBack }),
+      });
+    }
+    sfx.thump();
   }
 
   // Coffee spills into a spreading puddle when the mug tips over.

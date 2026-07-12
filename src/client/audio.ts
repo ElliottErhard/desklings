@@ -111,6 +111,29 @@ class Sfx {
     this.noise(0.25, 2400, 0.8, 0.06, 'bandpass');
   }
 
+  // Keyboard keycap clack.
+  clack(v = 0.6): void {
+    this.tone(2100 + Math.random() * 700, 0.03, 0.06 * v, 'square');
+    this.noise(0.025, 3200, 1, 0.05 * v, 'highpass');
+  }
+
+  // Leafy rustle when the plant is brushed.
+  rustle(): void {
+    this.noise(0.18, 3400, 0.6, 0.09, 'highpass');
+  }
+
+  // Soft "fwip" when a tissue pops up.
+  pop(): void {
+    this.tone(520, 0.09, 0.09, 'sine', 0, 940);
+    this.noise(0.05, 2000, 1, 0.04, 'bandpass');
+  }
+
+  // Bass thump from the speaker.
+  thump(): void {
+    this.tone(60, 0.24, 0.2, 'sine', 0, 40);
+    this.tone(120, 0.12, 0.06, 'triangle');
+  }
+
   // ---- internals -----------------------------------------------------------
 
   // Very quiet room tone: low filtered noise + a faint mains-ish hum.

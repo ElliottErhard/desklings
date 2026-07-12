@@ -147,7 +147,20 @@ Items aren't just draggable clutter now — some can be **used**, and several re
 - **Monitor = tap flare** (`tapMonitor`): brief `screenPulse` brightness bump + blip.
 - **Mug** (`update` via `uprightness`): tips over → `spillMug` spreads a coffee
   puddle (tracked in `ephemera`, cleared on `start()`); upright → `spawnSteam`
-  wisps every 0.5s. New SFX in audio.ts: `click/buzz/blip/splash`.
+  wisps every 0.5s.
+- **Keyboard = type on the monitor** (`typeKeyboard`): a few keycaps depress
+  (`keyKeys` refs) + clack, and a letter appends to `typedText` shown in a
+  terminal box on the monitor (`drawScreen` renders it; `currentClue` stored so
+  the redraw keeps the clue). Also **clacks instead of thuds** on physical bump
+  (`keyboardBody` check in the collide handler).
+- **Plant = sway** (`swayPlant`): foliage lives in a sub-group (`plantFoliage`,
+  not the physics-synced root) so its rotation can wobble + rustle when brushed.
+- **Tissue = pop** (`popTissue`): the `tissuePop` mesh springs up.
+- **Speaker = thump** (`thumpSpeaker`): the `speakerCones` pulse + a bass thump.
+- New SFX in audio.ts: `click/buzz/blip/splash/clack/rustle/pop/thump`. All the
+  animatable refs reset in `start()` (typedText, tissue y, foliage rot, cone
+  scale, key y). Interactive items now number **7** (monitor/keyboard/phone/lamp/
+  tissue/speaker/plant); mug reacts via physics.
 
 ## The game (a daily hidden-object hunt)
 A big 3D workstation with ~17 physics-driven objects. Each day
