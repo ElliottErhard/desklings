@@ -755,8 +755,10 @@ Journal are `pointer-events:auto` and block. Camera is a fixed `PerspectiveCamer
 ## Commands
 - `npm run build` — vite build (client + server). **Passes.**
 - `npm run type-check` — `tsc --build`. **Passes clean.**
-- Lint: the template's `npm run lint` glob is quoted for POSIX and fails on
-  Windows shells; run `npx eslint src --ext .ts` instead (clean).
+- `npm run lint` — `eslint src`. **Passes clean.** (The template shipped it as
+  `eslint 'src/**/*.{ts,tsx}'`, a POSIX-quoted glob that Windows never expands, so lint
+  ALWAYS failed here — and `deploy`/`launch` chain through lint, so **the ship path was
+  broken and nobody noticed until we tried to ship.** Fixed 2026-07-13. Don't re-quote it.)
 - `npm run login` → `npm run dev` (= `devvit playtest`) — **needs interactive
   Reddit auth + a test subreddit** (must be done by a human, not the agent).
 
