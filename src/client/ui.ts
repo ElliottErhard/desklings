@@ -63,6 +63,9 @@ export type UI = {
   showJournal: (view: JournalView, onAgain: () => void) => void;
   showLose: (species: Species, onRetry: () => void, onBack: () => void) => void;
   // The Dex is opened from the intro and owns its own Back — see createUI.
+  // Raised while the index is open so the caller can pause the 3D scene: a live desk
+  // (physics + shadows + bloom, every frame) makes the index scroll stutter.
+  onPause: (paused: boolean) => void;
   showCoach: () => void;
   hideCoach: () => void;
 };
@@ -163,25 +166,8 @@ export function createUI(): UI {
   let currentCollection: string[] = [];
   let currentTargets: string[] = [];
 
-  dexBtn.onclick = () => {
-    hide(intro);
-    show(dex);
-    const left = SPECIES.length - currentCollection.length;
-    dexCount.textContent = `${currentCollection.length} of ${SPECIES.length} desklings found`;
-    dexBody.innerHTML = dexGrid(currentCollection, currentTargets);
-    // The index is only ever filled by the DAILY trio, so the honest thing to tell a
-    // player staring at empty slots is when they can next act on them.
-    dexFoot.textContent =
-      left === 0
-        ? 'Every deskling on the desk, found. Nothing left hiding — but the trio still rotates each day.'
-        : `Only the daily trio can be added to the index — practice hunts don't count. ${left} still hiding; a new three surface tomorrow.`;
-  };
-  el<HTMLButtonElement>('dex-back').onclick = () => {
-    hide(dex);
-    if (lastIntro) lastIntro();
-  };
-
-  return {
+  const api: UI = {
+    onPause: () => {},
     showIntro(state, onHunt, onPractice) {
       hide(hud);
       hide(journal);
@@ -190,7 +176,7 @@ export function createUI(): UI {
       show(intro);
       currentCollection = state.collection;
       currentTargets = state.targets.map((t) => t.speciesId);
-      lastIntro = () => this.showIntro(state, onHunt, onPractice);
+      lastIntro = () => api.showIntro(state, onHunt, onPractice);
       const doneCount = state.targets.filter((t) => t.done).length;
       const allDone = doneCount === state.targets.length;
       introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
@@ -344,4 +330,28 @@ export function createUI(): UI {
       coach.classList.remove('on');
     },
   };
+
+  // Wired after `api` exists so they can raise onPause, which game.ts owns.
+  dexBtn.onclick = () => {
+    hide(intro);
+    show(dex);
+    dex.scrollTop = 0;
+    api.onPause(true); // freeze the desk: a live scene makes this list scroll badly
+    const left = SPECIES.length - currentCollection.length;
+    dexCount.textContent = `${currentCollection.length} of ${SPECIES.length} desklings found`;
+    dexBody.innerHTML = dexGrid(currentCollection, currentTargets);
+    // The index is only ever filled by the DAILY trio, so the honest thing to tell a
+    // player staring at empty slots is when they can next act on them.
+    dexFoot.textContent =
+      left === 0
+        ? 'Every deskling on the desk, found. Nothing left hiding — but the trio still rotates each day.'
+        : `Only the daily trio can be added to the index — practice hunts don't count. ${left} still hiding; a new three surface tomorrow.`;
+  };
+  el<HTMLButtonElement>('dex-back').onclick = () => {
+    hide(dex);
+    api.onPause(false);
+    if (lastIntro) lastIntro();
+  };
+
+  return api;
 }

@@ -56,6 +56,10 @@ async function main(): Promise<void> {
     }
   };
   game.onLives = (n, max) => ui.setLives(n, max);
+  // The index freezes the desk while it's open — see DeskGame.paused.
+  ui.onPause = (p) => {
+    game.paused = p;
+  };
   game.onStatus = (m) => ui.setStatus(m);
   game.onCaught = (sp, moves, ms) => {
     void handleCaught(sp, moves, ms);
@@ -167,8 +171,13 @@ async function main(): Promise<void> {
   const loop = (now: number) => {
     const dt = Math.min((now - last) / 1000, 0.05);
     last = now;
-    game.update(dt);
-    game.render();
+    // Skip the whole frame while the index is open — see DeskGame.paused. `last` is
+    // still advanced above, so the first frame after unpausing doesn't get handed a
+    // giant dt and lurch the physics.
+    if (!game.paused) {
+      game.update(dt);
+      game.render();
+    }
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

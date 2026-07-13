@@ -362,6 +362,19 @@ desk carries its own `text-shadow`.
   now, and three different ones tomorrow." The footer says how many are still hiding
   and that a new three surface tomorrow. It owns its own Back button and re-shows the
   stored intro, so `showIntro`'s signature didn't have to widen.
+- **The index PAUSES the desk** (`DeskGame.paused`, raised via `ui.onPause`). It's the
+  only screen that scrolls, and the scroll was badly janky: the scene kept stepping 40+
+  physics bodies and re-running shadows + the bloom composer every frame, competing with
+  the scroll for the same 16ms (measured: **33 of 120 frames over 20ms, worst 83ms**).
+  Pausing + the CSS below took that to **0 long frames**. The paused canvas keeps its
+  last rendered frame, so the desk is still visible behind the index. `game.ts` still
+  advances `last` while paused, so unpausing doesn't hand the physics a giant `dt`.
+  Two CSS rules matter and both are load-bearing:
+  - The veil is on a **fixed `#dex::before`**, not on `#dex` itself. A big
+    radial-gradient painted on the scrolling element is repainted every scroll frame.
+  - `#dex` needs **`isolation: isolate`**. Without a stacking context, the `z-index:-1`
+    veil escapes to the root layer and paints *behind the WebGL canvas* — it vanishes and
+    the desk shows through at full brightness. (Hit this exact bug once.)
 - **PRACTICE NEVER TOUCHES THE INDEX OR THE STREAK**, and never did — `game.ts` returns
   before `submitSolve()` on the practice branch. The bug was that nothing SAID so, so a
   practice catch that didn't move the Dex read as broken. The practice journal and the

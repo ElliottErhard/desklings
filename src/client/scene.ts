@@ -249,6 +249,12 @@ export class DeskGame {
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
   onLose: (sp: Species) => void = () => {};
+  // Set while a SCROLLING overlay (the index) is up. The desk keeps stepping 40+
+  // physics bodies and re-running shadows + the bloom composer every frame otherwise,
+  // which competes with the scroll for the same 16ms and makes it stutter badly
+  // (measured: 33 of 120 frames over 20ms, worst 83ms). Nothing behind the index needs
+  // to move. The last rendered frame stays on the canvas, so the desk is still there.
+  paused = false;
   onLives: (n: number, max: number) => void = () => {};
   onStatus: (msg: string) => void = () => {};
   onCaught: (species: Species, moves: number, ms: number) => void = () => {};
