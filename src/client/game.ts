@@ -1,7 +1,7 @@
 import { DeskGame } from './scene';
 import { createUI, JournalView } from './ui';
 import { fetchState, submitSolve } from './net';
-import { clueFor, pickRandomSpecies, speciesById, Species } from './critters';
+import { pickRandomSpecies, speciesById, Species } from './critters';
 import { DailyState } from '../shared/api';
 import { sfx } from './audio';
 
@@ -75,15 +75,14 @@ async function main(): Promise<void> {
   const onHunt = (speciesId: string) => {
     practice = false;
     current = speciesById(speciesId);
-    const target = state.targets.find((t) => t.speciesId === speciesId);
-    ui.startHud(target ? target.clue : clueFor(current));
+    ui.startHud();
     game.start(current);
     maybeCoach();
   };
   const beginPractice = () => {
     practice = true;
     current = pickRandomSpecies();
-    ui.startHud(clueFor(current));
+    ui.startHud();
     game.start(current);
     maybeCoach();
   };

@@ -179,19 +179,6 @@ button.ghost:hover {
   pointer-events: none;
 }
 
-#clue {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 1.25rem;
-  font-style: italic;
-  color: #f3ecd8;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
-  text-align: center;
-  width: 92%;
-}
-
 #stats {
   position: absolute;
   top: 16px;
@@ -402,11 +389,6 @@ button.ghost:hover {
 
 /* Small screens: keep the HUD readable and out of the way. */
 @media (max-width: 600px) {
-  #clue {
-    font-size: 0.95rem;
-    top: 42px;
-  }
-
   #stats {
     font-size: 0.9rem;
     right: 12px;

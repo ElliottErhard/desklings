@@ -67,7 +67,7 @@ function dominantColor(group: THREE.Group): number {
 // The desk is far more crowded now, so props tumble off the edge much more often
 // through no real fault of the player. 3 hearts evaporated; 5 keeps the stakes
 // without punishing you for using the physics the game is built around.
-const START_LIVES = 5;
+const START_LIVES = 3;
 const DESK_TOP = 0.25;
 // How far the critter's colour blends toward whatever it's hiding on. Partial on
 // purpose: a full match is invisible, not camouflaged. If hunts start feeling
@@ -714,7 +714,6 @@ export class DeskGame {
     place(this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
     place(this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
     place(this.buildJar(0x7e9c86), 1.9, -2.6, 'green', true);
-    place(this.buildTape(), -2.0, -2.4, 'paper', true, 0.3);
     // Front row, nearest the player — the characterful junk.
     place(this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
     place(this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
@@ -759,7 +758,6 @@ export class DeskGame {
     // ry turns the banana across the desk (it's modelled along its local Z).
     place(this.buildBanana(), 4.6, 1.9, 'warm', false, Math.PI / 2 - 0.25);
     place(this.buildCan(), 3.7, 2.7, 'warm', true, 0.2);
-    place(this.buildTape(), 2.7, -1.3, 'paper', true, -0.2);
     place(this.buildClock(), 6.1, -0.6, 'tech', true, -0.3);
     place(this.buildMarker(0xc95a54), 2.9, -0.55, 'paper', false, -0.1);
 
@@ -1175,22 +1173,6 @@ export class DeskGame {
       hx: 0.26, hy: 0.47, hz: 0.26, mass: 0.5,
       cols: [{ t: 'cyl', rt: 0.26, rb: 0.26, h: 0.94, y: 0.47, seg: 12 }],
     };
-    return g;
-  }
-
-  // Roll of tape on a hollow core.
-  private buildTape(): THREE.Group {
-    const g = new THREE.Group();
-    const roll = this.mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 20), this.plastic(0xcfc3a6));
-    roll.rotation.y = Math.PI / 2;
-    roll.position.y = 0.3;
-    g.add(roll);
-    const core = this.cyl(0.19, 0.19, 0.2, this.matte(0xb08a55), 16);
-    core.rotation.z = Math.PI / 2;
-    core.position.y = 0.3;
-    core.castShadow = false;
-    g.add(core);
-    g.userData.phys = { hx: 0.14, hy: 0.3, hz: 0.42, mass: 0.4, cols: [{ t: 'sph', r: 0.3, y: 0.3 }] };
     return g;
   }
 
@@ -1746,8 +1728,8 @@ export class DeskGame {
     const pool = inRegion.length && Math.random() < 0.7 ? inRegion : hideable;
 
     // Then PROVE the spot actually hides it. Sitting "behind a canHide prop" is
-    // not the same as being out of sight: a short prop (a crumpled ball, a roll of
-    // tape) leaves the critter in plain view from this low camera, and a hunt that
+    // not the same as being out of sight: a short prop (a crumpled ball, a coaster)
+    // leaves the critter in plain view from this low camera, and a hunt that
     // starts with the answer on screen is no hunt.
     //
     // Search in widening rings — preferred region first, then ANY hiding spot on

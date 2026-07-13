@@ -47,7 +47,9 @@ export function ratingFor(moves: number): string {
 
 export type UI = {
   showIntro: (state: DailyState, onHunt: (speciesId: string) => void, onPractice: () => void) => void;
-  startHud: (clue: string) => void;
+  // No clue arg: the clue is diegetic — it lives on the monitor's sticky note
+  // (scene.drawSticky), and a HUD copy was just the same sentence twice.
+  startHud: () => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
   setLives: (n: number, max: number) => void;
@@ -75,7 +77,6 @@ export function createUI(): UI {
   const introStreak = el('intro-streak');
   const introTargets = el('intro-targets');
   const practiceBtn = el<HTMLButtonElement>('practice-btn');
-  const clue = el('clue');
   const moves = el('moves');
   const timer = el('timer');
   const lives = el('lives');
@@ -120,11 +121,10 @@ export function createUI(): UI {
       practiceBtn.textContent = allDone ? 'Practice hunt' : 'Practice hunt (random)';
       practiceBtn.onclick = () => onPractice();
     },
-    startHud(clueText) {
+    startHud() {
       hide(intro);
       hide(journal);
       show(hud);
-      clue.textContent = clueText;
       status.textContent = '';
       moves.textContent = 'Moves: 0';
       timer.textContent = '0:00';
