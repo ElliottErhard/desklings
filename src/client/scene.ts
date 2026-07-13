@@ -2237,7 +2237,9 @@ export class DeskGame {
       this.onLose(this.species);
     } else {
       sfx.lose();
-      this.onStatus('Careful — keep it on the desk!');
+      // The last warning names the stake. A generic "careful" on every drop never
+      // tells the player how close they are to losing the hunt.
+      this.onStatus(this.lives === 1 ? 'One more drop and it escapes!' : 'Careful — keep it on the desk!');
       window.setTimeout(() => {
         if (this.state === 'searching') this.onStatus('');
       }, 1400);

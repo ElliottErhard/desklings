@@ -1,4 +1,4 @@
-import { RARITY_HEX, speciesById, Species, SPECIES } from './critters';
+import { RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
 import { DailyState } from '../shared/api';
 
 function fmt(ms: number): string {
@@ -8,6 +8,12 @@ function fmt(ms: number): string {
 
 function movesLabel(n: number): string {
   return n === 1 ? '1 move' : `${n} moves`;
+}
+
+// Small counts read better spelled out in a sentence than as a numeral.
+const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+function numberWord(n: number): string {
+  return WORDS[n] ?? String(n);
 }
 
 function el<T extends HTMLElement>(id: string): T {
@@ -56,9 +62,52 @@ export type UI = {
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
   showLose: (species: Species, onRetry: () => void, onBack: () => void) => void;
+  // The Dex is opened from the intro and owns its own Back — see createUI.
   showCoach: () => void;
   hideCoach: () => void;
 };
+
+// A little portrait, drawn in CSS from the species' own two colours — the same pair
+// the 3D critter uses. A caught deskling should look like SOMETHING, not a swatch.
+function critterArt(s: Species): string {
+  return `<div class="critter" style="--c:${hex(s.color)};--s:${hex(s.shade)}">
+      <i class="ant l"></i><i class="ant r"></i>
+      <i class="eye l"></i><i class="eye r"></i>
+    </div>`;
+}
+
+// The index. Caught species show their portrait and their blurb; the rest stay
+// silhouettes — the gaps are the point, they're what you come back for.
+function dexGrid(collection: string[]): string {
+  return TIERS.map((tier) => {
+    const pool = SPECIES.filter((s) => s.rarity === tier);
+    const got = pool.filter((s) => collection.includes(s.id)).length;
+    const cards = pool
+      .map((s) => {
+        const found = collection.includes(s.id);
+        if (!found) {
+          return `<div class="dex-card locked">
+              <div class="critter locked">?</div>
+              <div class="dex-name">???</div>
+              <div class="dex-blurb">Not found yet.</div>
+            </div>`;
+        }
+        return `<div class="dex-card" style="--rc:${RARITY_HEX[s.rarity]}">
+            ${critterArt(s)}
+            <div class="dex-name">${s.name}</div>
+            <div class="dex-blurb">&ldquo;${s.blurb}&rdquo;</div>
+          </div>`;
+      })
+      .join('');
+    return `<div class="dex-tier">
+        <div class="dex-tier-head" style="--rc:${RARITY_HEX[tier]}">
+          <span class="dex-tier-name">${tier}</span>
+          <span class="dex-tier-count">${got}/${pool.length}</span>
+        </div>
+        <div class="dex-cards">${cards}</div>
+      </div>`;
+  }).join('');
+}
 
 function dexRow(collection: string[]): string {
   return SPECIES.map((s) => {
@@ -86,6 +135,10 @@ export function createUI(): UI {
   const lose = el('lose');
   const loseHearts = el('lose-hearts');
   const loseBody = el('lose-body');
+  const dex = el('dex');
+  const dexBody = el('dex-body');
+  const dexCount = el('dex-count');
+  const dexBtn = el<HTMLButtonElement>('dex-btn');
   // The lose screen shows the full rack of hearts, all spent. Track the max the HUD
   // was last given rather than hardcoding it — START_LIVES has moved twice already.
   let heartMax = 3;
@@ -93,12 +146,31 @@ export function createUI(): UI {
   const hide = (n: HTMLElement) => n.classList.add('hidden');
   const show = (n: HTMLElement) => n.classList.remove('hidden');
 
+  // The Dex only needs the collection and a way back, so it owns itself rather than
+  // widening showIntro's signature: remember the last intro and re-show it on Back.
+  let lastIntro: (() => void) | null = null;
+  let currentCollection: string[] = [];
+
+  dexBtn.onclick = () => {
+    hide(intro);
+    show(dex);
+    dexCount.textContent = `${currentCollection.length} of ${SPECIES.length} desklings found`;
+    dexBody.innerHTML = dexGrid(currentCollection);
+  };
+  el<HTMLButtonElement>('dex-back').onclick = () => {
+    hide(dex);
+    if (lastIntro) lastIntro();
+  };
+
   return {
     showIntro(state, onHunt, onPractice) {
       hide(hud);
       hide(journal);
       hide(lose);
+      hide(dex);
       show(intro);
+      currentCollection = state.collection;
+      lastIntro = () => this.showIntro(state, onHunt, onPractice);
       const doneCount = state.targets.filter((t) => t.done).length;
       const allDone = doneCount === state.targets.length;
       introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
@@ -229,6 +301,17 @@ export function createUI(): UI {
       el<HTMLButtonElement>('lose-back').onclick = () => onBack();
     },
     showCoach() {
+      // The stakes belong in the coach marks: knocking things off the desk is the only
+      // way to lose, and a first-time player has no way to know that until it happens.
+      // The count comes from the real heart rack, not a hardcoded 3.
+      const n = heartMax === 1 ? 'one thing' : `${numberWord(heartMax)} things`;
+      coach.innerHTML = [
+        'Drag things aside to rummage',
+        'Spot the deskling? Tap it',
+        `Knock ${n} off the desk and the hunt is over`,
+      ]
+        .map((line) => `<div class="coach-line">${line}</div>`)
+        .join('');
       coach.classList.add('on');
     },
     hideCoach() {

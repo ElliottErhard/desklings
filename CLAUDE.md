@@ -339,7 +339,7 @@ before any `devvit upload`:
   (wrong engine, wrong project, thanking the Phaser team). Rewritten.
 
 ## Screens (2026-07-12)
-Intro / HUD / Journal / **Lose**. The screens **do not paint over the desk** — a
+Intro / HUD / Journal / **Lose** / **Dex**. The screens **do not paint over the desk** — a
 lamp-lit desk at night is the whole game, and the old flat scrim hid it behind a menu.
 They use a vignette that crushes the EDGES and leaves the lit middle showing through,
 so the UI sits in the lamp's pool of light. Anything that must stay legible over the
@@ -353,6 +353,20 @@ desk carries its own `text-shadow`.
   silently auto-restart after 1.5s, which read as a glitch. It now says what happened,
   shows the spent hearts, and offers Try again / Back to the desk. It renders
   `heartMax` (tracked from `setLives`) — **don't hardcode the heart count.**
+- **Deskling index** (`#dex`, opened from the intro): the collection screen. All 9
+  species grouped by tier; caught ones show a **CSS portrait** built from the species'
+  own `color`/`shade` (the same pair the 3D critter uses) plus name + blurb, unfound
+  ones stay `?` silhouettes — the gaps are the pull. It owns its own Back button and
+  re-shows the stored intro, so `showIntro`'s signature didn't have to widen.
+  **New screens must be added to the shared `#intro, #journal, #lose, #dex` flex rule**
+  — a `.screen` is only `position:absolute; inset:0`, so one left out of that selector
+  silently falls back to block layout and hugs the left edge.
+- **Coach marks are built in `showCoach()`**, not in the HTML, because the last line
+  quotes the real heart count (`heartMax`). No emoji. They name the stake: knocking
+  things off the desk is the only way to lose, and a first-timer has no way to know
+  that until it happens. The **second** drop escalates to "One more drop and it
+  escapes!" (`loseLife`) — a generic "careful" on every drop never told the player how
+  close they were.
 - The **clue lives only on the monitor's sticky note**, and the note is set BOLD,
   upright, near-black on a 440x400 canvas. It's read at distance off an angled 3D
   surface under warm light; the old 23px italic Georgia in muted brown was pretty and

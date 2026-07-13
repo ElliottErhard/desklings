@@ -46,7 +46,8 @@ body {
  * Everything that has to stay legible over the desk carries its own shadow. */
 #intro,
 #journal,
-#lose {
+#lose,
+#dex {
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -262,6 +263,183 @@ button.ghost:hover {
   flex-wrap: wrap;
   justify-content: center;
   margin-top: 10px;
+}
+
+/* ---- Deskling index -----------------------------------------------------
+ * A readout, so it takes the heavy veil and scrolls if the roster grows. */
+#dex {
+  justify-content: flex-start;
+  padding: 32px 20px;
+  overflow-y: auto;
+  background:
+    radial-gradient(130% 90% at 50% 44%, rgba(20, 17, 27, 0.7) 0%, rgba(18, 15, 24, 0.92) 55%, rgba(16, 13, 22, 0.98) 100%);
+}
+
+.dex-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.6rem, 4vw, 2.3rem);
+  font-weight: bold;
+  color: #fbf3df;
+  text-shadow: 0 0 26px rgba(255, 188, 92, 0.32), 0 3px 14px rgba(0, 0, 0, 0.85);
+}
+
+.dex-count {
+  color: #ffcf6b;
+  font-size: 0.95rem;
+  margin-bottom: 6px;
+}
+
+#dex-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 720px;
+}
+
+.dex-tier-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.dex-tier-name {
+  font-size: 0.72rem;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  font-weight: bold;
+  color: var(--rc, #b9ad97);
+}
+
+.dex-tier-count {
+  font-size: 0.8rem;
+  color: #9b9082;
+}
+
+.dex-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.dex-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 14px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-top: 3px solid var(--rc, #3a3346);
+  background: rgba(20, 17, 27, 0.8);
+  text-align: center;
+}
+
+.dex-card.locked {
+  border-top-color: #3a3346;
+  background: rgba(18, 15, 24, 0.55);
+}
+
+.dex-name {
+  font-family: Georgia, serif;
+  font-size: 1.05rem;
+  color: #f3ecd8;
+}
+
+.dex-card.locked .dex-name {
+  color: #6a6274;
+}
+
+.dex-blurb {
+  font-size: 0.78rem;
+  font-style: italic;
+  color: #9b9082;
+  line-height: 1.35;
+}
+
+/* The portrait, built from the species' own two colours. */
+.critter {
+  position: relative;
+  width: 56px;
+  height: 46px;
+  border-radius: 50% 50% 46% 46% / 58% 58% 42% 42%;
+  background: radial-gradient(circle at 38% 30%, var(--c, #bcae97), var(--s, #968970));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.critter .ant {
+  position: absolute;
+  top: -9px;
+  width: 2px;
+  height: 11px;
+  background: var(--s, #968970);
+  border-radius: 2px;
+}
+
+.critter .ant::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -1.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--c, #bcae97);
+}
+
+.critter .ant.l {
+  left: 16px;
+  transform: rotate(-16deg);
+}
+
+.critter .ant.r {
+  right: 16px;
+  transform: rotate(16deg);
+}
+
+.critter .eye {
+  position: absolute;
+  top: 17px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #241f2e;
+  box-shadow: inset 1.5px -1.5px 0 rgba(255, 255, 255, 0.75);
+}
+
+.critter .eye.l {
+  left: 13px;
+}
+
+.critter .eye.r {
+  right: 13px;
+}
+
+/* Unfound: a silhouette, not a portrait. */
+.critter.locked {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(42, 35, 52, 0.8);
+  border: 2px dashed #3f3850;
+  box-shadow: none;
+  color: #544c62;
+  font-family: Georgia, serif;
+  font-size: 1.5rem;
+}
+
+@media (max-width: 600px) {
+  .dex-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .dex-blurb {
+    display: none;
+  }
 }
 
 /* HUD: taps fall through to the 3D desk. */

@@ -17,8 +17,19 @@
         <p class="sub" id="intro-sub">Three desklings are hiding today.</p>
         <div class="streak" id="intro-streak"></div>
         <div id="intro-targets"></div>
-        <button id="practice-btn" class="ghost">Practice hunt (random)</button>
+        <div class="row">
+          <button id="practice-btn" class="ghost">Practice hunt (random)</button>
+          <button id="dex-btn" class="ghost">Deskling index</button>
+        </div>
         <p class="foot" id="intro-foot">Pick a clue, then dig through the desk to find it.</p>
+      </section>
+
+      <section id="dex" class="screen hidden">
+        <p class="eyebrow">Deskling index</p>
+        <h1 class="dex-title">Who lives on your desk</h1>
+        <p class="dex-count" id="dex-count"></p>
+        <div id="dex-body"></div>
+        <button id="dex-back" class="ghost">Back to the desk</button>
       </section>
 
       <section id="lose" class="screen hidden">
@@ -37,10 +48,8 @@
         <div id="stats"><span id="moves">Moves: 0</span> &middot; <span id="timer">0:00</span></div>
         <div id="lives"></div>
         <div id="status"></div>
-        <div id="coach">
-          <div class="coach-line">🖐️ Drag things aside to rummage</div>
-          <div class="coach-line">👀 Spot the deskling? Tap it!</div>
-        </div>
+        <!-- Filled by ui.showCoach() — the last line quotes the real heart count. -->
+        <div id="coach"></div>
       </section>
 
       <section id="journal" class="screen hidden"></section>
