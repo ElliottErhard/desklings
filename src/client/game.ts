@@ -44,17 +44,7 @@ async function main(): Promise<void> {
   let current: Species = speciesById(state.targets[0]!.speciesId);
 
   game.onTick = (ms) => ui.setTimer(ms);
-  game.onMoves = (n) => {
-    ui.setMoves(n);
-    if (n > 0) {
-      ui.hideCoach();
-      try {
-        localStorage.setItem(COACH_KEY, '1');
-      } catch {
-        // Fine to re-show the coach next time.
-      }
-    }
-  };
+  game.onMoves = (n) => ui.setMoves(n);
   game.onLives = (n, max) => ui.setLives(n, max);
   // The index freezes the desk while it's open — see DeskGame.paused.
   ui.onPause = (p) => {
@@ -65,14 +55,24 @@ async function main(): Promise<void> {
     void handleCaught(sp, moves, ms);
   };
 
-  const maybeCoach = () => {
-    let coached: boolean;
+  // The rules are shown ONCE, on the first launch, BEFORE the first intro — not as marks
+  // floating over the desk mid-hunt. A player who has already started rummaging is not
+  // reading your UI, and the marks covered the desk they were describing.
+  const seenHowTo = (): boolean => {
     try {
-      coached = localStorage.getItem(COACH_KEY) === '1';
+      return localStorage.getItem(COACH_KEY) === '1';
     } catch {
-      coached = false;
+      // No storage (private mode): show it. Better a repeat than a player who never
+      // learns that knocking things off the desk is how you lose.
+      return false;
     }
-    if (!coached) ui.showCoach();
+  };
+  const markHowToSeen = (): void => {
+    try {
+      localStorage.setItem(COACH_KEY, '1');
+    } catch {
+      // Fine — it just shows again next time.
+    }
   };
 
   // The clue is no longer a pure function of the species — it's picked per day and
@@ -85,9 +85,8 @@ async function main(): Promise<void> {
     practice = false;
     current = speciesById(speciesId);
     currentClue = state.targets.find((t) => t.speciesId === speciesId)?.clue ?? '';
-    ui.startHud();
+    ui.startHud(currentClue);
     game.start(current, currentClue);
-    maybeCoach();
   };
   const beginPractice = () => {
     practice = true;
@@ -95,9 +94,8 @@ async function main(): Promise<void> {
     // A practice hunt is outside the daily, so it has nobody to share or dedupe a clue
     // with — any line from the species' region is fair.
     currentClue = randomClue(current);
-    ui.startHud();
+    ui.startHud(currentClue);
     game.start(current, currentClue);
-    maybeCoach();
   };
   const backToDesk = () => ui.showIntro(state, onHunt, beginPractice);
 
@@ -129,9 +127,8 @@ async function main(): Promise<void> {
       oneShot
         ? null // no second chance
         : () => {
-            ui.startHud();
+            ui.startHud(currentClue);
             game.start(sp, currentClue, !practice); // daily retry keeps the clock running
-            maybeCoach();
           },
       backToDesk
     );
@@ -226,7 +223,17 @@ async function main(): Promise<void> {
   //
   // This is the bug the boot screen exists for: #intro used to ship visible with empty
   // markup, so the opening moment of every session showed dead UI you could click.
-  requestAnimationFrame(() => ui.ready());
+  requestAnimationFrame(() => {
+    ui.ready();
+    // First launch: the rules come BEFORE the first intro, on their own screen. Both calls
+    // land in the same frame, so the intro never flashes up behind it.
+    if (!seenHowTo()) {
+      ui.showHowTo(() => {
+        markHowToSeen();
+        backToDesk();
+      });
+    }
+  });
 }
 
 if (document.readyState === 'loading') {

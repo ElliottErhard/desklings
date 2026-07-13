@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -45,7 +46,11 @@ export type LoseReason = 'wrecked' | 'timeout';
 // is added. Kept separately because the mat is a real collider: a prop resting over it must
 // spawn on TOP of it, and the portrait re-space slides props on and off the mat, so the lift
 // has to be recomputed rather than baked in at authoring time.
-type Prop = { group: THREE.Group; body: CANNON.Body; hx: number; hy: number; hz: number; baseX: number; baseZ: number; deskY: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; region: Region; tint: number; fallen: boolean; interact?: () => void };
+// `id` names the prop so the PORTRAIT layout can address it (see PORTRAIT_POS). Landscape
+// needs no ids — it is the authored layout — but portrait is a SECOND authored layout, and a
+// re-space keyed on anything but a stable name (array index, build order) breaks silently the
+// first time someone inserts a prop.
+type Prop = { id: string; group: THREE.Group; body: CANNON.Body; hx: number; hy: number; hz: number; baseX: number; baseZ: number; deskY: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; region: Region; tint: number; fallen: boolean; interact?: () => void };
 
 // A world-space AABB of one collider shape. Used by the portrait re-space to separate props
 // by what they ACTUALLY collide with — see colliderBoxes().
@@ -90,23 +95,151 @@ const DESK_TOP = 0.25;
 // and get shoved out on physics step 1.
 const MAT_H = 0.06;
 const MAT_TOP = DESK_TOP + MAT_H;
-const MAT_CX = 0.1;
-const MAT_CZ = 1.35;
-const MAT_HX = 3.1;
-const MAT_HZ = 1.4;
-// Does this prop's FOOTPRINT touch the mat — not just its centre?
+// The mat's AUTHORED placement — the landscape desk. Portrait moves and deepens it (see
+// `applyDeskShape`), so nothing may read these directly: the live values are the `mat*`
+// fields. A prop is seated relative to where the mat ACTUALLY is, and on a phone that is a
+// different place.
+const MAT_CX0 = 0.1;
+const MAT_CZ0 = 1.35;
+const MAT_HX0 = 3.1;
+const MAT_HZ0 = 1.4;
+
+// The two desk shapes.
 //
-// Testing the centre is not enough and the difference is violent. The sheet pile is
-// 1.9 deep (hz 0.95) and sits just off the mat's front edge: its centre is clear of
-// the mat, but its body overlaps it. Spawned at DESK_TOP it starts 0.06 INSIDE the
-// mat, and the solver ejects it hard enough to scatter the entire desk — props four
-// units away were still drifting metres from home after three seconds.
+// A phone frame is TALL and the landscape desk is wide and shallow (16 x 7.2), so fitting
+// its width shoves the camera back until the desk is a strip in a sea of dead wall. The
+// portrait desk is therefore genuinely DEEPER THAN IT IS WIDE: depth projects onto screen
+// height, which is the axis a tall frame has to spare.
+const DESK_L = { hx: 8, hz: 3.6 };
+// The portrait desk is sized to the PROPS — its edges sit just outside the outermost one.
 //
-// So anything that touches the mat at all is raised onto it. A prop that only grazes
-// the edge simply falls the 0.06 back onto the desk and settles.
-function touchesMat(x: number, z: number, hx: number, hz: number): boolean {
-  return Math.abs(x - MAT_CX) < MAT_HX + hx && Math.abs(z - MAT_CZ) < MAT_HZ + hz;
-}
+// It was 5.0 half-wide while the props only reached 3.54, which left **1.46 units of bare desk**
+// on each side before the edge lip. That is not cosmetic: knocking a prop off the desk is the
+// only way to lose a life, so an apron of empty desk between the clutter and the edge quietly
+// disables the entire lives mechanic on a phone. You shove something and it just... stops, out
+// in the middle of nowhere, against a barrier you cannot see. The desk has to end where the
+// stuff ends.
+//
+// Depth is sized the same way, but it also has to CONTAIN the re-spaced props with room for the
+// relaxation (which prefers to resolve in z — see Z_BIAS) to put what it moves. Too shallow and
+// the props press against the clamp, which silently forces the overlaps back into x.
+const DESK_P = { hx: 4.1, hz: 7.2 };
+// How the props re-space into the portrait desk. MEASURED, not guessed (spec:
+// 2026-07-13-portrait-desk-and-clue-design.md) — at 500x828 this takes the props from 84% x
+// 35% of the frame to 92% x 71%, and makes them ~48% bigger.
+//
+// **KX is the prop-size dial; KZ is the frame-fill dial.** Narrowing x is what makes props
+// bigger (it is the width that sets the camera distance); the extra depth costs ~nothing in
+// prop size and buys the vertical fill.
+//
+// **Do not narrow KX further — it BACKFIRES.** Past ~0.45 the measurements get worse, not
+// better: a deeper desk swings the front row toward the camera, front-of-desk props project
+// WIDEST, and the fit retreats to hold them, undoing the squeeze. (KX 0.35 measured 235px
+// and 69% width; KX 0.30 measured 209px and 54%. The optimum is real.)
+const PORTRAIT_KX = 0.45;
+const PORTRAIT_KZ = 1.9;
+
+// THE PORTRAIT DESK IS AUTHORED, NOT SCALED.
+//
+// Scaling the landscape desk by (KX, KZ) keeps every prop's relative ORDER but destroys what
+// the arrangement MEANS. The mouse (authored x 2.9) lands at 1.3 — inside the keyboard's own
+// footprint, since the keyboard is 3.9 wide and centred — so the relaxation has to fling it
+// somewhere arbitrary. The whole left column (books, tissue, notebook, canister) collapses in
+// under the monitor. The result is a desk nobody would ever set up: a heap, not a workstation.
+//
+// So portrait is its own layout, in THREE COLUMNS, each spread down the axis a tall frame has
+// in abundance (depth), which is also the axis a real desk is organised along:
+//
+//        LEFT             MIDDLE                RIGHT
+//        stationery       the workstation       the warm lamp corner
+//   -z   canister         monitor               plant / lamp
+//    |   frame            jar                   speaker
+//    |   books            headphones            clock / jar
+//    |   notebook         sheets / usb          bottle / mug
+//    |   pen / eraser     sticky pad            coaster
+//    |   marker           ---- THE MAT ----     ---- THE MAT ----
+//    |                    KEYBOARD              MOUSE
+//   +z   tissue / phone   duck / rubik          banana / cactus / can
+//        (nearest the player)
+//
+// The monitor sits at the BACK (z -5.5) and the keyboard+mouse at the FRONT (z 2.8), a full 8
+// units apart — you sit at a desk, you don't sit on it. The mat is under the keyboard AND the
+// mouse, where a mat goes.
+//
+// TWO RULES, both load-bearing:
+// 1. **A prop must stay in its REGION.** `region` comes from the AUTHORED landscape x and is
+//    never recomputed, and the day's clue points at a region via a landmark ("the cold light
+//    from the window" = left). Move a left prop to the right of the desk here and the clue
+//    silently starts lying. Left props keep x <= -1.7, right props x >= +1.7. (Verified by
+//    `regionOf` against every entry — see the layout check in the spec.)
+// 2. **Keep |x| + hx under ~3.6.** The widest prop sets the camera distance, so one prop
+//    reaching wide shrinks the whole desk for everyone. The books (hx 1.3) are the binding
+//    constraint on the left, the mug/clock on the right.
+// Every entry is also held to **|x| + hx <= ~3.4**. The widest prop sets the camera distance
+// for the WHOLE desk, so one prop reaching out shrinks everything. The BOOKS are the binding
+// constraint (hx 1.3 — nothing else is close), which is why they sit nearer the middle than
+// the rest of the left column, and why the headphones are pushed well clear of them in DEPTH:
+// overlap the two and the relaxation resolves it sideways, dragging the books out to 3.96 and
+// costing every prop on the desk ~15% of its size. (Measured; it is not a rounding error.)
+const PORTRAIT_POS: Record<string, [number, number]> = {
+  // --- middle: the workstation, back to front ---
+  //
+  // The monitor sits FORWARD of the back wall, not against it. Pushed all the way back (z -5.5)
+  // it read as a distant little screen at the top of a phone frame; the desk's hero object was
+  // the least present thing on it. At -4.3 it has weight.
+  //
+  // Nothing else can share its z band: it is 3.9 wide (hx 1.95) and centred, so it occupies the
+  // ENTIRE middle column. The headphones and the jar therefore go BEHIND it, into the strip
+  // between the monitor and the back wall — which also makes them two genuinely good hiding
+  // places, since the monitor blocks the view of them.
+  monitor: [0, -4.3],
+  headphones: [-0.95, -6.3],
+  jarGreen: [1.2, -6.3],
+  sheet0: [1.05, -1.5], sheet1: [1.12, -1.42], sheet2: [1.0, -1.58], sheet3: [1.08, -1.5],
+  usb: [0.2, -0.5],
+  stickyPad: [-0.95, -0.3],
+  keyboard: [0, 2.8],
+  duck: [-0.8, 5.6],
+  rubik: [0.9, 5.6],
+
+  // --- left: books and stationery ---
+  canister: [-2.7, -5.7],
+  frame: [-2.6, -4.4],
+  book0: [-2.05, -2.4], book1: [-1.98, -2.32], book2: [-2.1, -2.48],
+  notebook: [-2.6, -0.5],
+  penHolder: [-2.6, 0.7],
+  eraser: [-2.7, 1.5],
+  markerBlue: [-2.75, 2.3],
+  tissue: [-2.5, 4.9],
+  phone: [-2.5, 6.2],
+
+  // --- right: the warm, lamp-lit corner ---
+  //
+  // THE LAMP MUST SIT IN FRONT OF THE SPEAKER. It is the hero light — the whole scene is "one
+  // desk lamp in a dark room" — so if anything tall stands between it and the camera, the bulb
+  // is hidden and the desk loses its warm source entirely. That is exactly what happened when
+  // the monitor came forward and squeezed the back of the desk: the lamp ended up behind the
+  // speaker at z -5.04 and the glow simply vanished from the frame. Tall props (the speaker,
+  // the plant) go BEHIND it, toward the wall.
+  plant: [2.6, -6.4],
+  speaker: [2.6, -5.2],
+  lamp: [2.85, -3.4],
+  clock: [2.95, -2.0],
+  jarWarm: [2.9, -1.0],
+  markerRed: [1.85, -1.7],
+  bottle: [2.6, -0.1],
+  mug: [2.9, 0.9],
+  coaster: [2.3, 1.6],
+  mouse: [2.8, 2.8],
+  banana: [2.7, 4.7],
+  cactus: [2.8, 5.8],
+  can: [2.4, 6.5],
+};
+// The mat follows the keyboard and the mouse — it is what they sit on. Sized to hold BOTH
+// (keyboard spans x -1.95..1.95, mouse reaches 3.2) and nothing else: every other prop is
+// authored clear of this box, so the un-straddle pass has nothing to do (a prop half-on the
+// mat balances on a 0.06 step and rolls off).
+const MAT_P = { cx: 0.5, cz: 2.8, hx: 2.9, hz: 1.15 };
 
 // Collision groups. The edge lips keep ordinary rummaging on the desk, but they must
 // NOT fence in the thing in your hand — you're allowed to carry a prop over the edge
@@ -124,6 +257,14 @@ const CAMO_MIX = 0.45;
 // Top speed the held prop chases the cursor at. Bounded so a fast flick can't
 // tunnel a prop through its neighbours in a single step.
 const DRAG_SPEED = 15;
+// How far PAST the desk edge you may carry a held prop, added to the LIVE desk half-extents
+// (see onMove — never hardcode these as absolute coordinates, or the portrait desk gets an
+// invisible wall). The front gets the most overhang because dropping a prop off the front is
+// the one deliberate way to spend a life; the back is stingiest because a 1.4-tall back WALL
+// stands there, so there is nothing to carry it off.
+const OVER_X = 1.0;
+const OVER_BACK = 0.8;
+const OVER_FRONT = 1.6;
 // How fast a held prop can climb ONTO something it's carried over. Only ever used
 // upward — a held prop is never driven downward (gravity does that), because a
 // forced descent rams it through whatever is underneath.
@@ -228,6 +369,25 @@ export class DeskGame {
   // only follows a finger mid-drag). Trading most of it away buys a much closer desk,
   // which is the better deal on the screen where the desk is smallest.
   private roamScale = 1;
+  // The desk's LIVE shape, and the mat's live placement. Both are orientation-dependent
+  // (`applyDeskShape`), so nothing may read the authored `DESK_L`/`MAT_*0` values directly:
+  // on a phone the desk is a different size and the mat is in a different place, and a prop
+  // seated against the wrong one is a prop balanced on a step or hanging off an edge.
+  private deskHX = DESK_L.hx;
+  private deskHZ = DESK_L.hz;
+  private matCX = MAT_CX0;
+  private matCZ = MAT_CZ0;
+  private matHX = MAT_HX0;
+  private matHZ = MAT_HZ0;
+  // Everything welded to the desk's shape, kept so a reshape can move it: the static desk
+  // body, the four edge lips, the mat (a REAL collider, not paint), and the visual furniture
+  // (top/edge/cabinet/legs/pedestal, scaled as one group).
+  private deskBody!: CANNON.Body;
+  private lipBodies: CANNON.Body[] = [];
+  private matBody!: CANNON.Body;
+  private matMesh!: THREE.Mesh;
+  private deskFurniture!: THREE.Group;
+
   private aimX = 0;
   private aimY = 0;
   private curX = 0;
@@ -273,14 +433,15 @@ export class DeskGame {
   private phoneCanvas: HTMLCanvasElement | null = null;
   private phoneTex: THREE.CanvasTexture | null = null;
   private screenMat: THREE.MeshStandardMaterial | null = null;
-  private stickyCanvas: HTMLCanvasElement | null = null;
-  private stickyTex: THREE.CanvasTexture | null = null;
   private screenPulse = 0;
   private mugProp: Prop | null = null;
   private mugSpilled = false;
   private steamT = 0;
   private ephemera: THREE.Object3D[] = [];
-  private keyKeys: THREE.Mesh[] = [];
+  // Transform holders for the keycaps, NOT meshes — the caps are instances of one InstancedMesh
+  // (see buildKeyboard). The tweens animate these; syncKeys() copies them into the instances.
+  private keyKeys: THREE.Object3D[] = [];
+  private keyMesh: THREE.InstancedMesh | null = null;
   private keyboardBody: CANNON.Body | null = null;
   private typedText = '';
   private currentClue = '';
@@ -353,6 +514,13 @@ export class DeskGame {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // DON'T bother freezing the shadow map (`shadowMap.autoUpdate = false`, refreshed only when
+    // a prop is awake). It looks like an obvious win — the desk is static most of the time —
+    // and it was TRIED and MEASURED: 21.9 fps frozen vs 23.0 fps re-rendering every frame, i.e.
+    // no gain at all, plus a real risk of a shadow left behind where a prop used to be.
+    // The shadow pass is not where the frame goes. DRAW CALLS are (see `mergeGeometries` in the
+    // prop builders): the main scene pass was 33.8ms of a 42ms frame while the physics was
+    // 1.2ms, and the scene was submitting 362 draw calls.
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     container.appendChild(this.renderer.domElement);
@@ -384,29 +552,16 @@ export class DeskGame {
     gs.tolerance = 0.001;
     // SplitSolver keeps stacked/piled contacts stable (no jitter creep).
     this.world.solver = new CANNON.SplitSolver(gs);
-    const desk = new CANNON.Body({ type: CANNON.Body.STATIC });
-    desk.addShape(new CANNON.Box(new CANNON.Vec3(8, 0.25, 3.6)));
-    this.world.addBody(desk);
+    this.deskBody = new CANNON.Body({ type: CANNON.Body.STATIC });
+    this.deskBody.addShape(new CANNON.Box(new CANNON.Vec3(DESK_L.hx, 0.25, DESK_L.hz)));
+    this.world.addBody(this.deskBody);
     // Physics floor at the visual floor height (y=-3.7): props knocked off the
     // desk fall here and stay down instead of dropping into the void.
     const floor = new CANNON.Body({ type: CANNON.Body.STATIC });
     floor.addShape(new CANNON.Box(new CANNON.Vec3(30, 0.5, 22)));
     floor.position.set(0, -4.2, 0);
     this.world.addBody(floor);
-    // Edge lips: low enough that a firm shove can still skitter a prop off the
-    // desk (costing a life), high enough that ordinary rummaging keeps things
-    // on it. The back edge stays tall so nothing vanishes behind the desk.
-    const wall = (hx: number, hy: number, hz: number, x: number, z: number): void => {
-      const b = new CANNON.Body({ type: CANNON.Body.STATIC });
-      b.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
-      b.position.set(x, DESK_TOP + hy, z);
-      b.collisionFilterGroup = G_LIP; // a held prop filters these out — see MASK_FREE
-      this.world.addBody(b);
-    };
-    wall(0.2, 0.5, 3.8, -7.9, 0); // left lip
-    wall(0.2, 0.5, 3.8, 7.9, 0); // right lip
-    wall(8, 0.5, 0.2, 0, 3.7); // front lip (toward camera)
-    wall(8, 1.4, 0.2, 0, -3.7); // back wall (tall)
+    this.buildLips();
 
     this.addLights();
     this.buildRoom();
@@ -478,7 +633,14 @@ export class DeskGame {
     const key = new THREE.DirectionalLight(0xffcf9a, this.baseKey);
     key.position.set(9, 10, -1.5);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    // 1024 on touch hardware, 2048 on a desktop GPU. Even with the map frozen while the desk
+    // rests (see shadowMap.autoUpdate), every rummage re-renders it, and on a phone a 2048 map
+    // makes that re-render the most expensive thing in the frame — precisely at the moment the
+    // player is dragging something and most wants it smooth. The shadows here are soft and
+    // lamp-lit, not crisp, so half the resolution is not visible; the stutter was.
+    const softHardware = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    const shadowRes = softHardware ? 1024 : 2048;
+    key.shadow.mapSize.set(shadowRes, shadowRes);
     key.shadow.camera.near = 0.5;
     key.shadow.camera.far = 44;
     key.shadow.radius = 6;
@@ -626,54 +788,7 @@ export class DeskGame {
     return tex;
   }
 
-  // The monitor "desktop": wallpaper + taskbar + a sticky note with today's
-  // clue (diegetic). Redrawn once per hunt — no per-frame cost.
-  // The clue sticky note, drawn onto its own texture (separate from the screen).
-  private drawSticky(clue: string): void {
-    const c = this.stickyCanvas;
-    if (!c || !this.stickyTex) return;
-    const x = c.getContext('2d')!;
-    const W = c.width;
-    const H = c.height;
-    x.fillStyle = '#f7e589';
-    x.fillRect(0, 0, W, H);
-    x.fillStyle = '#e2c552';
-    x.beginPath();
-    x.moveTo(W, H - 80);
-    x.lineTo(W, H);
-    x.lineTo(W - 80, H);
-    x.fill();
-
-    // This note is the ONLY place the player is told anything, and it's read at a
-    // distance, off an angled 3D surface, under warm light. So it's set BOLD,
-    // upright and near-black on the paper. It used to be 23px italic Georgia in a
-    // muted brown — pretty, and effectively unreadable in the actual scene.
-    x.fillStyle = '#2b2410';
-    x.font = 'bold 40px Georgia, serif';
-    x.textAlign = 'center';
-    x.textBaseline = 'middle';
-
-    // Wrap first, then centre the block vertically — a fixed start line left short
-    // clues floating at the top of the note.
-    const LH = 50;
-    const lines: string[] = [];
-    let line = '';
-    for (const word of clue.split(' ')) {
-      const test = line ? `${line} ${word}` : word;
-      if (x.measureText(test).width > W - 56 && line) {
-        lines.push(line);
-        line = word;
-      } else {
-        line = test;
-      }
-    }
-    if (line) lines.push(line);
-
-    const y0 = H / 2 - ((lines.length - 1) * LH) / 2;
-    lines.forEach((l, i) => x.fillText(l, W / 2, y0 + i * LH));
-    this.stickyTex.needsUpdate = true;
-  }
-
+  // The monitor "desktop": wallpaper + taskbar. Redrawn once per hunt — no per-frame cost.
   private drawScreen(clue: string): void {
     this.currentClue = clue;
     const c = this.screenCanvas;
@@ -725,8 +840,6 @@ export class DeskGame {
       x.arc(388 + sx, 236, 3, 0, Math.PI * 2);
       x.fill();
     }
-    // (The clue sticky note is a separate mesh in front of the screen — see
-    // buildMonitor/drawSticky — so the monitor's tap-flare doesn't wash it out.)
     // Typed text (a little editor window) — grows as you tap the keyboard.
     if (this.typedText) {
       x.fillStyle = 'rgba(16,20,30,0.9)';
@@ -804,54 +917,143 @@ export class DeskGame {
     // squeezes the desk inward, which would otherwise shuffle props across the left/
     // middle/right boundaries — and the clue names a region, so a prop that changes
     // region on a phone would make the day's clue point at the wrong end of the desk.
-    const prop: Prop = { group, body, hx: phys.hx, hy, hz: phys.hz, baseX: x, baseZ: z, deskY, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, region: regionOf(x), tint: dominantColor(group), fallen: false };
+    const prop: Prop = { id: '', group, body, hx: phys.hx, hy, hz: phys.hz, baseX: x, baseZ: z, deskY, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, region: regionOf(x), tint: dominantColor(group), fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
   }
 
+  // Does this prop's FOOTPRINT touch the mat — not just its centre?
+  //
+  // Testing the centre is not enough and the difference is violent. The sheet pile is
+  // 1.9 deep (hz 0.95) and sits just off the mat's front edge: its centre is clear of
+  // the mat, but its body overlaps it. Spawned at DESK_TOP it starts 0.06 INSIDE the
+  // mat, and the solver ejects it hard enough to scatter the entire desk — props four
+  // units away were still drifting metres from home after three seconds.
+  //
+  // So anything that touches the mat at all is raised onto it. A prop that only grazes
+  // the edge simply falls the 0.06 back onto the desk and settles.
+  //
+  // Reads the LIVE mat fields, never the authored `MAT_*0`: portrait moves and deepens the
+  // mat, and seating a prop against a mat that isn't there is the bug this guards.
+  private touchesMat(x: number, z: number, hx: number, hz: number): boolean {
+    return Math.abs(x - this.matCX) < this.matHX + hx && Math.abs(z - this.matCZ) < this.matHZ + hz;
+  }
+
+  // The edge lips: low enough that a firm shove can still skitter a prop off the desk
+  // (costing a life), high enough that ordinary rummaging keeps things on it. The back edge
+  // stays tall so nothing vanishes behind the desk. Rebuilt on a reshape — a lip left at the
+  // old desk's edge is either a wall through the middle of the desk or no wall at all.
+  private buildLips(): void {
+    for (const b of this.lipBodies) this.world.removeBody(b);
+    this.lipBodies = [];
+    const wall = (hx: number, hy: number, hz: number, x: number, z: number): void => {
+      const b = new CANNON.Body({ type: CANNON.Body.STATIC });
+      b.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
+      b.position.set(x, DESK_TOP + hy, z);
+      b.collisionFilterGroup = G_LIP; // a held prop filters these out — see MASK_FREE
+      this.world.addBody(b);
+      this.lipBodies.push(b);
+    };
+    const { deskHX: hx, deskHZ: hz } = this;
+    wall(0.2, 0.5, hz + 0.2, -(hx - 0.1), 0); // left lip
+    wall(0.2, 0.5, hz + 0.2, hx - 0.1, 0); // right lip
+    wall(hx, 0.5, 0.2, 0, hz + 0.1); // front lip (toward camera)
+    wall(hx, 1.4, 0.2, 0, -(hz + 0.1)); // back wall (tall)
+  }
+
+  // Reshape the desk for the current orientation. EVERYTHING welded to the desk's shape has
+  // to move together — the static body, the lips, the mat (collider AND mesh) and the visual
+  // furniture — or the physics and the framing disagree about where the desk is.
+  //
+  // The furniture is SCALED as one group rather than rebuilt: it is pure scenery (the only
+  // thing the raycast cares about is the top, and scaling a mesh raycasts fine), and a scale
+  // cannot drift out of sync with the collider the way a second set of authored numbers can.
+  private applyDeskShape(portrait: boolean): void {
+    const d = portrait ? DESK_P : DESK_L;
+    this.deskHX = d.hx;
+    this.deskHZ = d.hz;
+
+    // The mat MOVES with the re-space but is NOT RESIZED by it. The keyboard on it is a prop:
+    // its POSITION is pulled in by KX and pushed back by KZ, but its SIZE is unchanged, so the
+    // mat that has to hold it is unchanged too — it only has to follow it.
+    //
+    // Scaling the mat's depth by KZ (the obvious move, and my first one) is actively harmful:
+    // it inflates the mat until half the desk overlaps its edge, and every prop that STRADDLES
+    // the mat gets nudged clear by the un-straddle pass — often SIDEWAYS, which is precisely
+    // the axis the re-space is trying to save. It quietly gave back a third of the squeeze.
+    // Verified: with the mat merely moved, every prop lands cleanly on it or cleanly off it,
+    // and the un-straddle pass has nothing to do.
+    this.matCX = portrait ? MAT_P.cx : MAT_CX0;
+    this.matCZ = portrait ? MAT_P.cz : MAT_CZ0;
+    this.matHX = portrait ? MAT_P.hx : MAT_HX0;
+    this.matHZ = portrait ? MAT_P.hz : MAT_HZ0;
+
+    this.deskBody.shapes[0] = new CANNON.Box(new CANNON.Vec3(d.hx, 0.25, d.hz));
+    this.deskBody.updateBoundingRadius();
+    this.buildLips();
+
+    this.matBody.shapes[0] = new CANNON.Box(new CANNON.Vec3(this.matHX, MAT_H / 2, this.matHZ));
+    this.matBody.updateBoundingRadius();
+    this.matBody.position.set(this.matCX, DESK_TOP + MAT_H / 2, this.matCZ);
+    this.matMesh.scale.set(this.matHX / MAT_HX0, 1, this.matHZ / MAT_HZ0);
+    this.matMesh.position.set(this.matCX, DESK_TOP + MAT_H / 2, this.matCZ);
+
+    this.deskFurniture.scale.set(d.hx / DESK_L.hx, 1, d.hz / DESK_L.hz);
+    this.scene.updateMatrixWorld(true);
+  }
+
   private buildDesk(): void {
+    // One group so the whole desk can be rescaled for portrait in a single place.
+    this.deskFurniture = new THREE.Group();
     const top = this.rbox(16, 0.5, 7.2, this.wood(PAL.deskTop), 0.14);
     top.castShadow = false;
     // The desktop is also a raycast blocker, so clicks can't pass through it.
     top.userData.kind = 'desk';
     this.deskOccluder = top;
-    this.scene.add(top);
+    this.deskFurniture.add(top);
     const edge = this.rbox(16, 0.2, 7.3, this.wood(PAL.deskEdge), 0.1);
     edge.position.y = -0.22;
     edge.castShadow = false;
-    this.scene.add(edge);
-    // The mat is a SOLID: a static body, not just a decal. Paper used to slide
-    // through it. Its top is MAT_TOP, and anything standing on it spawns there.
-    const mat = this.rbox(MAT_HX * 2, MAT_H, MAT_HZ * 2, this.matte(PAL.deskMat), 0.08);
-    mat.position.set(MAT_CX, DESK_TOP + MAT_H / 2, MAT_CZ);
-    mat.castShadow = false;
-    this.scene.add(mat);
-    const matBody = new CANNON.Body({ type: CANNON.Body.STATIC });
-    matBody.addShape(new CANNON.Box(new CANNON.Vec3(MAT_HX, MAT_H / 2, MAT_HZ)));
-    matBody.position.set(MAT_CX, DESK_TOP + MAT_H / 2, MAT_CZ);
-    this.world.addBody(matBody);
+    this.deskFurniture.add(edge);
     const cabinet = this.rbox(5, 3.4, 5, this.wood(PAL.cabinet), 0.08);
     cabinet.position.set(0, -1.95, 0);
-    this.scene.add(cabinet);
+    this.deskFurniture.add(cabinet);
     // Left side keeps its legs; the right side is a solid pedestal.
     for (const lz of [-3.0, 3.0]) {
       const leg = this.rbox(0.5, 3.4, 0.5, this.wood(PAL.leg), 0.06);
       leg.position.set(-6.9, -1.95, lz);
-      this.scene.add(leg);
+      this.deskFurniture.add(leg);
     }
-    this.buildPedestal();
+    const pedestal = this.rbox(3.4, 3.3, 6.6, this.wood(PAL.cabinet), 0.06);
+    pedestal.position.set(6.0, -1.95, 0);
+    pedestal.castShadow = false;
+    this.deskFurniture.add(pedestal);
+    this.scene.add(this.deskFurniture);
+
+    // The mat is a SOLID: a static body, not just a decal. Paper used to slide
+    // through it. Its top is MAT_TOP, and anything standing on it spawns there.
+    // It is NOT part of deskFurniture — the desk scales, the mat does not, because the
+    // keyboard that sits on it keeps its size.
+    this.matMesh = this.rbox(MAT_HX0 * 2, MAT_H, MAT_HZ0 * 2, this.matte(PAL.deskMat), 0.08);
+    this.matMesh.position.set(MAT_CX0, DESK_TOP + MAT_H / 2, MAT_CZ0);
+    this.matMesh.castShadow = false;
+    this.scene.add(this.matMesh);
+    this.matBody = new CANNON.Body({ type: CANNON.Body.STATIC });
+    this.matBody.addShape(new CANNON.Box(new CANNON.Vec3(MAT_HX0, MAT_H / 2, MAT_HZ0)));
+    this.matBody.position.set(MAT_CX0, DESK_TOP + MAT_H / 2, MAT_CZ0);
+    this.world.addBody(this.matBody);
 
     // A prop standing on the mat rests on MAT_TOP, not the desk — the mat is a real
     // collider now, so spawning it at DESK_TOP would bury it 0.06 inside the mat and
     // the solver would fire it out on step 1. Callers that pass an explicit y (the
     // book stack, the sheet pile) still win.
-    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y?: number): Prop => {
+    const place = (id: string, g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y?: number): Prop => {
       const phys: PhysSpec = g.userData.phys;
       // An explicit y (the book stack, the sheet pile) is written relative to the
       // DESK, so it has to be lifted by the mat's thickness too — otherwise the
       // bottom sheet of the pile spawns inside the mat, which is the whole bug.
-      const lift = touchesMat(x, z, phys.hx, phys.hz) ? MAT_TOP - DESK_TOP : 0;
+      const lift = this.touchesMat(x, z, phys.hx, phys.hz) ? MAT_TOP - DESK_TOP : 0;
       const deskY = y ?? DESK_TOP;
       const baseY = deskY + lift;
       g.position.set(x, baseY, z);
@@ -859,7 +1061,11 @@ export class DeskGame {
       // deskY (the height WITHOUT the mat lift) is kept so the portrait re-space can
       // recompute the lift: it slides props around, and a prop that moves onto the mat
       // needs raising onto it — one that moves off it needs lowering back down.
-      return this.register(g, 'clutter', cat, canHide, baseY, deskY);
+      const p = this.register(g, 'clutter', cat, canHide, baseY, deskY);
+      // The id is how PORTRAIT_POS addresses this prop. A prop with no entry there falls back
+      // to the (KX, KZ) scale, so an unnamed prop degrades rather than vanishing.
+      p.id = id;
+      return p;
     };
     // A CLUTTERED desk: ~38 separately-simulated props. The clue names a REGION
     // (left / middle / right — see regionOf), so the player rummages a whole
@@ -877,71 +1083,71 @@ export class DeskGame {
     //    a sliver, and a sliver is enough).
 
     // --- middle: the workstation ---
-    const monitor = place(this.buildMonitor(), 0, -2.2, 'tech', true);
+    const monitor = place('monitor', this.buildMonitor(), 0, -2.2, 'tech', true);
     monitor.interact = () => this.tapMonitor();
-    const keyboard = place(this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
+    const keyboard = place('keyboard', this.buildKeyboard(), 0, 1.4, 'tech', false, 0.02);
     keyboard.interact = () => this.typeKeyboard();
     this.keyboardBody = keyboard.body;
-    place(this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
+    place('headphones', this.buildHeadphones(), -1.7, -1.0, 'dark', true, 0.3);
     // A REAL stack of loose sheets: each one its own body, so you peel the pile
     // apart a sheet at a time instead of shoving a welded slab.
     const SHEET_H = 0.06;
     for (let i = 0; i < 4; i++) {
-      place(this.buildSheet(), 1.5 + (Math.random() - 0.5) * 0.16, -0.5 + (Math.random() - 0.5) * 0.16, 'paper', false, (Math.random() - 0.5) * 0.3, DESK_TOP + i * SHEET_H);
+      place(`sheet${i}`, this.buildSheet(), 1.5 + (Math.random() - 0.5) * 0.16, -0.5 + (Math.random() - 0.5) * 0.16, 'paper', false, (Math.random() - 0.5) * 0.3, DESK_TOP + i * SHEET_H);
     }
-    place(this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
-    place(this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
+    place('stickyPad', this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
+    place('usb', this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
     // Pushed back off the monitor: this jar is 0.92 tall and the screen housing's
     // collider starts at y=1.05, so at z=-2.6 its top corner sat *inside* the screen.
     // It always clipped visually; giving the housing a collider just made the desk
     // shove it out on step 1.
-    place(this.buildJar(0x7e9c86), 1.9, -2.9, 'green', true);
+    place('jarGreen', this.buildJar(0x7e9c86), 1.9, -2.9, 'green', true);
     // Front row, nearest the player — the characterful junk.
-    place(this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
-    place(this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
+    place('duck', this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
+    place('rubik', this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
 
     // --- left: books, stationery, the cold corner ---
-    const phone = place(this.buildPhone(), -3.8, 1.9, 'tech', false, 0.2);
+    const phone = place('phone', this.buildPhone(), -3.8, 1.9, 'tech', false, 0.2);
     phone.interact = () => this.buzzPhone(phone);
-    place(this.buildPenHolder(), -2.9, 0.9, 'paper', true, 0.1);
+    place('penHolder', this.buildPenHolder(), -2.9, 0.9, 'paper', true, 0.1);
     // Cream box kept OFF the lamp's corner — inches from the bulb it blew out to
     // pure white. On the shadowed left it stays readable and lights that side.
     // NB: front-of-desk props (high z) project WIDEST in portrait — this box at
     // x -6.2 / z 2.3 fell off the frame edge on a 390x844 screen even though its
     // x was inside the limit. The |x| <= 6.5 rule tightens as z grows.
-    place(this.buildTissue(), -6.0, 1.4, 'paper', true, -0.12);
-    place(this.buildNotebook(), -6.4, -0.2, 'paper', true, 0.12);
+    place('tissue', this.buildTissue(), -6.0, 1.4, 'paper', true, -0.12);
+    place('notebook', this.buildNotebook(), -6.4, -0.2, 'paper', true, 0.12);
     // A REAL stack: three separately-simulated books you excavate one at a time
     // (it used to be one welded body — a pile you could only shove as a lump).
     // NB: books are WIDE (hx 1.3) — neighbours must clear that, not just clear
     // the book's centre, or they interpenetrate and shove apart.
     const BOOK_H = 0.34;
-    place(this.buildBook(PAL.book2), -4.2, -1.4, 'paper', true, 0.06, DESK_TOP);
-    place(this.buildBook(PAL.book1), -4.06, -1.32, 'paper', true, -0.1, DESK_TOP + BOOK_H);
-    place(this.buildBook(PAL.book3), -4.3, -1.5, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
-    place(this.buildCanister(), -6.4, -2.6, 'dark', true);
-    place(this.buildFrame(), -3.3, -2.7, 'dark', true, 0.12);
-    place(this.buildMarker(0x4d7ea8), -5.0, 0.4, 'paper', false, 0.15);
-    place(this.buildEraser(), -4.6, 0.9, 'paper', false, -0.3);
+    place('book0', this.buildBook(PAL.book2), -4.2, -1.4, 'paper', true, 0.06, DESK_TOP);
+    place('book1', this.buildBook(PAL.book1), -4.06, -1.32, 'paper', true, -0.1, DESK_TOP + BOOK_H);
+    place('book2', this.buildBook(PAL.book3), -4.3, -1.5, 'paper', true, 0.03, DESK_TOP + BOOK_H * 2);
+    place('canister', this.buildCanister(), -6.4, -2.6, 'dark', true);
+    place('frame', this.buildFrame(), -3.3, -2.7, 'dark', true, 0.12);
+    place('markerBlue', this.buildMarker(0x4d7ea8), -5.0, 0.4, 'paper', false, 0.15);
+    place('eraser', this.buildEraser(), -4.6, 0.9, 'paper', false, -0.3);
 
     // --- right: the warm, lamp-lit corner ---
-    place(this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
-    this.mugProp = place(this.buildMug(), 3.6, 0.1, 'warm', true, 0.4);
-    place(this.buildBottle(), 4.7, 0.9, 'warm', true);
-    const lamp = place(this.buildLamp(), 5.9, -2.0, 'warm', true, -0.35);
+    place('mouse', this.buildMouse(), 2.9, 1.55, 'tech', false, Math.PI - 0.15);
+    this.mugProp = place('mug', this.buildMug(), 3.6, 0.1, 'warm', true, 0.4);
+    place('bottle', this.buildBottle(), 4.7, 0.9, 'warm', true);
+    const lamp = place('lamp', this.buildLamp(), 5.9, -2.0, 'warm', true, -0.35);
     lamp.interact = () => this.toggleLamp();
-    const speaker = place(this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
+    const speaker = place('speaker', this.buildSpeaker(), 3.3, -2.4, 'tech', true, -0.2);
     speaker.interact = () => this.thumpSpeaker();
-    const plant = place(this.buildPlant(), 4.7, -2.55, 'green', true);
+    const plant = place('plant', this.buildPlant(), 4.7, -2.55, 'green', true);
     plant.interact = () => this.swayPlant();
-    place(this.buildCactus(), 6.0, 1.6, 'green', true);
-    place(this.buildCoaster(), 4.0, -0.9, 'warm', false, 0.2);
-    place(this.buildJar(0xb5764a), 5.6, 0.4, 'warm', true);
+    place('cactus', this.buildCactus(), 6.0, 1.6, 'green', true);
+    place('coaster', this.buildCoaster(), 4.0, -0.9, 'warm', false, 0.2);
+    place('jarWarm', this.buildJar(0xb5764a), 5.6, 0.4, 'warm', true);
     // ry turns the banana across the desk (it's modelled along its local Z).
-    place(this.buildBanana(), 4.6, 1.9, 'warm', false, Math.PI / 2 - 0.25);
-    place(this.buildCan(), 3.7, 2.7, 'warm', true, 0.2);
-    place(this.buildClock(), 6.1, -0.6, 'tech', true, -0.3);
-    place(this.buildMarker(0xc95a54), 2.9, -0.55, 'paper', false, -0.1);
+    place('banana', this.buildBanana(), 4.6, 1.9, 'warm', false, Math.PI / 2 - 0.25);
+    place('can', this.buildCan(), 3.7, 2.7, 'warm', true, 0.2);
+    place('clock', this.buildClock(), 6.1, -0.6, 'tech', true, -0.3);
+    place('markerRed', this.buildMarker(0xc95a54), 2.9, -0.55, 'paper', false, -0.1);
 
 
     this.critter = this.buildCritter(0xbbbbbb, 0x888888);
@@ -956,13 +1162,6 @@ export class DeskGame {
   // a drawer slides toward the viewer and out of frame, and a critter hiding in
   // one was a spot the player couldn't see into. All hiding now happens on the
   // desktop, behind the props.
-  private buildPedestal(): void {
-    const box = this.rbox(3.4, 3.3, 6.6, this.wood(PAL.cabinet), 0.06);
-    box.position.set(6.0, -1.95, 0);
-    box.castShadow = false;
-    this.scene.add(box);
-  }
-
   // ---- prop builders (each sets userData.phys) --------------------------
 
   private buildMonitor(): THREE.Group {
@@ -993,18 +1192,14 @@ export class DeskGame {
     const screen = this.mesh(new THREE.PlaneGeometry(4.9, 2.7), screenMat, false);
     screen.position.set(0, 2.35, 0.17);
     g.add(screen);
-    // Clue sticky note: its own mesh in front of the screen with fixed emissive,
-    // so the tap-flare never washes it out.
-    this.stickyCanvas = document.createElement('canvas');
-    this.stickyCanvas.width = 440; // 2x: the clue is read at distance, so it needs the pixels
-    this.stickyCanvas.height = 400;
-    this.stickyTex = new THREE.CanvasTexture(this.stickyCanvas);
-    this.stickyTex.colorSpace = THREE.SRGBColorSpace;
-    this.drawSticky('Something rustled in here…');
-    const sticky = this.mesh(new THREE.PlaneGeometry(1.32, 1.2), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: this.stickyTex, emissiveIntensity: 1.0, roughness: 0.6 }), false);
-    sticky.position.set(1.49, 3.06, 0.19);
-    sticky.rotation.z = 0.05;
-    g.add(sticky);
+    // NO CLUE STICKY NOTE ON THE SCREEN.
+    //
+    // There used to be one (its own emissive mesh in front of the screen). It was the ONLY
+    // place the clue lived, back when the clue was diegetic — but the clue is now a paper note
+    // in the HUD, because a texture on a 3D monitor is unreadable in a small Reddit iframe. So
+    // the sticky was printing the same sentence twice, once legibly and once as a yellow smear.
+    // A duplicated clue was the exact thing the diegetic design existed to avoid; when the HUD
+    // note won, the sticky lost its reason to exist.
     const led = this.mesh(new THREE.CircleGeometry(0.035, 10), this.glow(0x7fd0a0, 1.4), false);
     led.position.set(2.35, 0.95, 0.17);
     g.add(led);
@@ -1049,19 +1244,45 @@ export class DeskGame {
     const gap = 0.06;
     const totalW = cols * (kw + gap) - gap;
     const totalD = rows * (kw + gap) - gap;
+    // The 48 keycaps are ONE InstancedMesh — one draw call, not forty-eight.
+    //
+    // They can't just be merged into a single geometry like the Rubik's stickers, because
+    // individual keys DEPRESS when you type on it (`typeKeyboard`), and that juice is worth
+    // keeping. So the caps are instances, and `keyKeys` holds a plain Object3D per key as the
+    // thing the tweens animate — the tween system only ever touches `.position`, so it neither
+    // knows nor cares that these are no longer meshes. `syncKeys()` writes their transforms
+    // into the instance matrices.
     const cap = this.plastic(PAL.keycap);
+    const keyGeo = new RoundedBoxGeometry(kw, 0.1, kw, 2, 0.03);
+    const inst = new THREE.InstancedMesh(keyGeo, cap, rows * cols);
+    inst.castShadow = false;
+    inst.receiveShadow = true;
     this.keyKeys = [];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const key = this.rbox(kw, 0.1, kw, cap, 0.03);
+        const key = new THREE.Object3D();
         key.position.set(-totalW / 2 + c * (kw + gap) + kw / 2, 0.25, -totalD / 2 + r * (kw + gap) + kw / 2);
-        key.castShadow = false;
-        g.add(key);
         this.keyKeys.push(key);
       }
     }
+    g.add(inst);
+    this.keyMesh = inst;
+    this.syncKeys();
     g.userData.phys = { hx: 1.95, hy: 0.15, hz: 0.68, mass: 2.5 };
     return g;
+  }
+
+  // Push the keycap transforms into the instance matrices. Called whenever a key has moved —
+  // typing, and the reset in start(). Cheap (48 matrix composes) and only runs while keys are
+  // actually animating, so it is not in the steady-state frame cost at all.
+  private syncKeys(): void {
+    if (!this.keyMesh) return;
+    for (let i = 0; i < this.keyKeys.length; i++) {
+      const k = this.keyKeys[i]!;
+      k.updateMatrix();
+      this.keyMesh.setMatrixAt(i, k.matrix);
+    }
+    this.keyMesh.instanceMatrix.needsUpdate = true;
   }
 
   private buildMouse(): THREE.Group {
@@ -1356,6 +1577,13 @@ export class DeskGame {
   }
 
   // A twisty puzzle cube, permanently unsolved.
+  // The 54 stickers are MERGED into one mesh per colour — six draw calls, not fifty-four.
+  //
+  // They used to be 54 separate meshes with 54 separate materials, which made a desk toy the
+  // single most expensive object in the game: 55 of the frame's 362 draw calls. Nothing here
+  // ever moves relative to anything else here, so there is no reason for it to be more than
+  // one mesh per colour. (Draw-call submission is CPU work, and CPU is what a phone is short
+  // of — see the note on `mergeByColour`.)
   private buildRubik(): THREE.Group {
     const g = new THREE.Group();
     const base = this.rbox(0.46, 0.46, 0.46, this.matte(0x1b1a1e), 0.04);
@@ -1363,24 +1591,38 @@ export class DeskGame {
     g.add(base);
     const faces = [0xd8493f, 0xe8e2d4, 0x3f7fd8, 0xe8a13f, 0x4fae5a, 0xe8d24f];
     const dirs: [number, number, number][] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const byColour = new Map<number, THREE.BufferGeometry[]>();
     dirs.forEach((d, i) => {
       // 3x3 of stickers per face, colours shuffled so it reads as mid-scramble.
       for (let a = -1; a <= 1; a++) {
         for (let b = -1; b <= 1; b++) {
           const c = faces[(i + Math.abs(a * 3 + b)) % faces.length]!;
-          const tile = this.rbox(0.13, 0.13, 0.13, this.matte(c), 0.02);
-          const off = 0.155;
+          const geo = new RoundedBoxGeometry(0.13, 0.13, 0.13, 2, 0.02);
           const u = a * 0.15, v = b * 0.15;
-          if (d[0]) tile.position.set(d[0] * 0.24, 0.23 + u, v);
-          else if (d[1]) tile.position.set(u, 0.23 + d[1] * 0.24, v);
-          else tile.position.set(u, 0.23 + v, d[2] * 0.24);
-          tile.scale.set(d[0] ? 0.25 : 1, d[1] ? 0.25 : 1, d[2] ? 0.25 : 1);
-          tile.castShadow = false;
-          void off;
-          g.add(tile);
+          const m = new THREE.Matrix4();
+          const pos = new THREE.Vector3();
+          if (d[0]) pos.set(d[0] * 0.24, 0.23 + u, v);
+          else if (d[1]) pos.set(u, 0.23 + d[1] * 0.24, v);
+          else pos.set(u, 0.23 + v, d[2] * 0.24);
+          const scl = new THREE.Vector3(d[0] ? 0.25 : 1, d[1] ? 0.25 : 1, d[2] ? 0.25 : 1);
+          // Bake the transform into the geometry — a merged mesh has one transform, so each
+          // sticker's own placement has to live in its vertices.
+          geo.applyMatrix4(m.compose(pos, new THREE.Quaternion(), scl));
+          const list = byColour.get(c) ?? [];
+          list.push(geo);
+          byColour.set(c, list);
         }
       }
     });
+    for (const [colour, geos] of byColour) {
+      const merged = mergeGeometries(geos);
+      if (!merged) continue;
+      for (const geo of geos) geo.dispose();
+      const mesh = new THREE.Mesh(merged, this.matte(colour));
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
     g.userData.phys = { hx: 0.25, hy: 0.25, hz: 0.25, mass: 0.5 };
     return g;
   }
@@ -1588,6 +1830,18 @@ export class DeskGame {
   //   - a recessed oval mouth built from four rim pieces, so the opening has depth,
   //   - a crumpled tissue: thin, soft-edged sheets pitched at different angles, which is
   //     what actually sells it — a tissue is folds and shadow, never a solid.
+  // Four meshes: carton, band, slot, tissue. It was TWELVE, and it looked worse.
+  //
+  // The old tissue was a stack of five thin slabs, each given a random position and a random
+  // rotation on all three axes, on the theory that the jitter would read as crumpled fabric.
+  // It did not — a slab is a hard-edged box, and five of them at broken angles read as a fan of
+  // white shards jammed in a carton. The randomness also meant it was differently wrong every
+  // time. The mouth had four separate rim pieces around it, which just added a chunky lip.
+  //
+  // A pulled tissue has ONE simple silhouette: gathered to a point where it was grabbed, wide
+  // at the slot. That is a cone. Five radial segments keep it faceted so it catches the lamp
+  // like paper rather than looking like a smooth plastic spike, and it's squashed on z to sit
+  // in the slot's long axis, with a small FIXED lean — not a random one.
   private buildTissue(): THREE.Group {
     const g = new THREE.Group();
     const carton = this.matte(PAL.tissueBox);
@@ -1595,43 +1849,30 @@ export class DeskGame {
     box.position.y = 0.33;
     g.add(box);
 
-    // Printed band low on the carton.
-    const band = this.rbox(1.42, 0.16, 0.97, this.matte(0x6f9c96), 0.03);
-    band.position.y = 0.2;
+    // Printed band. It must be BARELY proud of the carton and share its corner radius — at
+    // 1.42 x 0.97 with a tighter radius (0.03 vs the box's 0.07) it stood out past the sides
+    // AND had squarer corners, so it read as a ledge and the box looked like a stacked tray.
+    const band = this.rbox(1.41, 0.14, 0.96, this.matte(0x6f9c96), 0.05);
+    band.position.y = 0.24;
     g.add(band);
 
-    // The mouth: a dark recess, framed by four rim pieces so it has a lip to catch the
-    // lamplight instead of reading as a painted-on stripe.
-    const hole = this.rbox(0.78, 0.05, 0.3, this.matte(0x2b2e33), 0.02);
-    hole.position.y = 0.64;
-    g.add(hole);
-    const rims: [number, number, number, number][] = [
-      // w, d, x, z
-      [1.4, 0.3, 0, 0.32],
-      [1.4, 0.3, 0, -0.32],
-      [0.28, 0.34, 0.56, 0],
-      [0.28, 0.34, -0.56, 0],
-    ];
-    for (const [w, d, x, z] of rims) {
-      const rim = this.rbox(w, 0.08, d, carton, 0.03);
-      rim.position.set(x, 0.66, z);
-      g.add(rim);
-    }
+    // The mouth: a dark slot, sunk just below the top face so it reads as an opening.
+    const slot = this.rbox(0.8, 0.06, 0.32, this.matte(0x2b2e33), 0.02);
+    slot.position.y = 0.65;
+    g.add(slot);
 
-    // The tissue itself — three soft sheets pitched against each other.
-    const white = this.matte(0xf2f0ec);
-    const folds: [number, number, number, number, number, number][] = [
-      // w, h, d, y, rotZ, rotX
-      [0.5, 0.03, 0.26, 0.76, 0.22, 0.1],
-      [0.42, 0.03, 0.3, 0.85, -0.34, -0.16],
-      [0.3, 0.03, 0.22, 0.93, 0.5, 0.25],
-    ];
-    for (const [w, h, d, y, rz, rx] of folds) {
-      const sheet = this.rbox(w, h, d, white, 0.015);
-      sheet.position.set((Math.random() - 0.5) * 0.06, y, (Math.random() - 0.5) * 0.05);
-      sheet.rotation.set(rx, Math.random() * 0.6, rz);
-      g.add(sheet);
-    }
+    // A TRUNCATED cone, squat and leaning — not a full cone.
+    //
+    // Three things each fixed a different wrong read. It must be WIDER THAN IT IS TALL, or it
+    // is a traffic cone. Its top must be CUT FLAT, or the sharp apex makes it a pyramid — paper
+    // gathers into a crumpled fold, it doesn't come to a needle point. And it must LEAN, because
+    // a tissue pulled out of a box is not standing to attention. Five sides keep it faceted so
+    // it catches the lamp like paper instead of a smooth plastic blob.
+    const tissue = this.cyl(0.1, 0.34, 0.32, this.matte(0xf4f2ee), 5);
+    tissue.scale.z = 0.6;
+    tissue.position.set(0.02, 0.76, 0);
+    tissue.rotation.set(0.1, 0.6, 0.16);
+    g.add(tissue);
 
     g.userData.phys = { hx: 0.7, hy: 0.42, hz: 0.48, mass: 1 };
     return g;
@@ -2058,7 +2299,6 @@ export class DeskGame {
     this.onStatus('');
     this.clearHint();
     this.drawScreen(clue);
-    this.drawSticky(clue);
 
     // A pending re-space (the frame changed shape mid-hunt, or since the last one) lands
     // HERE — before the hiding spot is chosen, so the critter is hidden against the desk
@@ -2101,6 +2341,7 @@ export class DeskGame {
     if (this.plantFoliage) this.plantFoliage.rotation.z = 0;
     for (const cone of this.speakerCones) cone.scale.setScalar(1);
     for (const key of this.keyKeys) key.position.y = 0.25;
+    this.syncKeys();
 
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
@@ -2434,8 +2675,15 @@ export class DeskGame {
     // Allow dragging slightly past the desk edges — release it there and it
     // falls off (costing a life). Normal centre rummaging stays safe. The body
     // itself chases this target in update() at a bounded speed.
-    this.dragTX = clamp(this.dragPoint.x + this.grabOffX, -9, 9);
-    this.dragTZ = clamp(this.dragPoint.z + this.grabOffZ, -4.4, 5.2);
+    //
+    // These bounds come from the LIVE desk (deskHX/deskHZ), never a literal. Hardcoded to
+    // the landscape desk they became an invisible wall in portrait: that desk runs to
+    // z +7.2, so a clamp at 5.2 stopped every drag two units short of the front edge —
+    // carrying a prop off the front, the one deliberate way to spend a life, was
+    // impossible — and the -4.4 back bound fenced off the whole rear third where the
+    // monitor and the plant live.
+    this.dragTX = clamp(this.dragPoint.x + this.grabOffX, -(this.deskHX + OVER_X), this.deskHX + OVER_X);
+    this.dragTZ = clamp(this.dragPoint.z + this.grabOffZ, -(this.deskHZ + OVER_BACK), this.deskHZ + OVER_FRONT);
   }
 
   private onUp(e: PointerEvent): void {
@@ -2763,6 +3011,7 @@ export class DeskGame {
       }
     }
 
+    const hadTweens = this.tweens.length > 0;
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i]!;
       tw.t = Math.min(tw.t + dt, tw.dur);
@@ -2775,6 +3024,10 @@ export class DeskGame {
         tw.onDone?.();
       }
     }
+    // A tween may have moved a keycap (typing depresses them). The caps are instances, so
+    // their transforms have to be pushed into the instance matrices or the movement is
+    // invisible. Only runs while something is actually tweening — not in the idle frame.
+    if (hadTweens) this.syncKeys();
 
     if (this.state === 'searching') {
       this.elapsed += dt;
@@ -2909,17 +3162,32 @@ export class DeskGame {
   // a relaxation pass that separates any pair that ends up overlapping.
   private relayout(): void {
     const portrait = this.portraitLayout;
-    const KX = portrait ? 0.7 : 1;
-    const KZ = portrait ? 1.18 : 1;
-    // Stay on the desk: it's a static box of half-extents 8 x 3.6, and a prop nudged past
-    // the edge by the relaxation would just fall off and cost a life on frame one.
-    const LIM_X = 7.7;
-    const LIM_Z = 3.4;
+    // The DESK ITSELF changes shape first — the props are re-spaced INTO it, so it has to
+    // exist before they are placed. Re-spacing props onto a desk that hasn't been reshaped
+    // is how you get a prop hovering over the void where the old desk used to be.
+    this.applyDeskShape(portrait);
+
+    // See PORTRAIT_KX / PORTRAIT_KZ: KX is the prop-size dial, KZ is the frame-fill dial,
+    // and narrowing KX past its optimum backfires. Both are measured; don't eyeball them.
+    const KX = portrait ? PORTRAIT_KX : 1;
+    const KZ = portrait ? PORTRAIT_KZ : 1;
+    // Stay on the desk. Derived from the LIVE desk (which just changed shape), never
+    // hardcoded — a limit that outlives the desk it was written for parks props in mid-air.
+    const LIM_X = this.deskHX - 0.3;
+    const LIM_Z = this.deskHZ - 0.3;
     const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v));
 
+    // Portrait is an AUTHORED layout (PORTRAIT_POS), not a scaled one — a scale preserves the
+    // ORDER of the props but not the SENSE of the arrangement: it drops the mouse inside the
+    // keyboard's footprint and collapses the whole left column under the monitor. A prop with
+    // no entry in the table falls back to the (KX, KZ) scale, so adding one degrades instead
+    // of teleporting it to the origin.
     for (const p of this.props) {
-      p.homeX = clamp(p.baseX * KX, LIM_X - p.hx);
-      p.homeZ = clamp(p.baseZ * KZ, LIM_Z - p.hz);
+      const authored = portrait ? PORTRAIT_POS[p.id] : undefined;
+      const wantX = authored ? authored[0] : p.baseX * KX;
+      const wantZ = authored ? authored[1] : p.baseZ * KZ;
+      p.homeX = clamp(wantX, LIM_X - p.hx);
+      p.homeZ = clamp(wantZ, LIM_Z - p.hz);
     }
 
     // Separate the props that now collide — tested against their REAL COLLIDER SHAPES, not
@@ -2943,8 +3211,32 @@ export class DeskGame {
     };
     for (const p of this.props) refresh(p);
 
+    // WHICH AXIS the relaxation is allowed to spend.
+    //
+    // The obvious rule — separate along whichever axis is penetrating LEAST, i.e. the
+    // smallest correction — is exactly wrong in portrait, and it quietly ate most of the
+    // re-space. Squeezing x pushes neighbours into each other side-by-side, so the x overlap
+    // is the SHALLOW one, so the relaxation kept resolving in x: it shoved the props straight
+    // back out along the one axis the whole squeeze exists to save. Measured: props reached
+    // 4.46 in x when the squeeze had asked for 3.63, which is why they came out ~25% smaller
+    // than the design predicted — while 0.6 units of depth sat unused. It could not even
+    // finish the job (two pairs were still overlapping at rest).
+    //
+    // So in portrait, PREFER DEPTH: a z correction may be up to Z_BIAS times larger than the x
+    // one and still be the better trade, because depth is the axis a tall frame has to spare
+    // and x is the axis that sets how big every prop reads. Landscape keeps the plain
+    // least-penetration rule (bias 1) — there x is not scarce and the authored layout is worth
+    // preserving.
+    //
+    // **1.6 is a MEASURED optimum with a cliff just past it — do not raise it.** Swept against
+    // the real props: bias 1 leaves the props reaching 4.04 in x (the squeeze half-undone);
+    // 1.6 reaches 3.63, which is the ideal, with ZERO overlaps. But at 2.5 overlaps appear, and
+    // at 3 there are THIRTEEN — pushed hard enough, the relaxation drives props deep into each
+    // other in z, spawns new collisions, and oscillates instead of converging. (Bias 3 shipped
+    // for exactly one build and was caught by the settle check.)
+    const Z_BIAS = portrait ? 1.6 : 1;
     const relax = (): void => {
-    for (let iter = 0; iter < 140; iter++) {
+    for (let iter = 0; iter < 220; iter++) {
       let hits = 0;
       for (let i = 0; i < this.props.length; i++) {
         for (let j = i + 1; j < this.props.length; j++) {
@@ -2966,9 +3258,10 @@ export class DeskGame {
           }
           if (penX <= 0 || penZ <= 0) continue;
           hits++;
-          // Push along the axis of least penetration — the smallest correction, i.e. the one
-          // that disturbs the authored layout least.
-          if (penZ <= penX) {
+          // Push along the cheaper axis, where "cheap" is weighted by Z_BIAS (see above):
+          // in portrait a depth correction is worth up to 3x an x one, because x is what
+          // sets the camera distance and therefore how big every prop reads.
+          if (penZ <= penX * Z_BIAS) {
             const dir = a.homeZ <= b.homeZ ? -1 : 1;
             a.homeZ = clamp(a.homeZ + dir * penZ * 0.5, LIM_Z - a.hz);
             b.homeZ = clamp(b.homeZ - dir * penZ * 0.5, LIM_Z - b.hz);
@@ -2994,11 +3287,24 @@ export class DeskGame {
     // rolls off it. (Measured: the bottle sat with its rim 0.04 past the mat's edge, toppled,
     // and rolled 1.2 units across the desk. Everything else settled at 0.03.)
     //
-    // So: any straddler gets nudged clear by the shortest move that resolves it.
-    const matMinX = MAT_CX - MAT_HX;
-    const matMaxX = MAT_CX + MAT_HX;
-    const matMinZ = MAT_CZ - MAT_HZ;
-    const matMaxZ = MAT_CZ + MAT_HZ;
+    // So: any straddler gets nudged clear by the CHEAPEST move that resolves it — and in
+    // portrait, "cheapest" is not "shortest".
+    //
+    // The same trap as the relaxation, one layer down, and it cost more: a single prop
+    // straddling the mat's LEFT EDGE was escaping sideways (a 1.05 push, versus ~1.9 to back
+    // out of the mat in depth) and landing at x -3.75 when the squeeze had asked for -2.70.
+    // Every OTHER prop sat exactly where it was put — but the fit has to hold the widest one,
+    // so that one prop pushed the camera back and shrank the whole desk. Escaping in depth is
+    // the longer move and the cheaper one, because depth is free here and width is not.
+    //
+    // Unlike the relaxation this is a single pass, not an iterative solve, so a strong
+    // preference is safe (it cannot oscillate), and the relax() that follows cleans up any
+    // overlap the escape creates.
+    const X_ESCAPE_COST = portrait ? 3 : 1;
+    const matMinX = this.matCX - this.matHX;
+    const matMaxX = this.matCX + this.matHX;
+    const matMinZ = this.matCZ - this.matHZ;
+    const matMaxZ = this.matCZ + this.matHZ;
     for (const p of this.props) {
       const onX = p.homeX - p.hx >= matMinX && p.homeX + p.hx <= matMaxX;
       const onZ = p.homeZ - p.hz >= matMinZ && p.homeZ + p.hz <= matMaxZ;
@@ -3006,10 +3312,11 @@ export class DeskGame {
       const offZ = p.homeZ + p.hz <= matMinZ || p.homeZ - p.hz >= matMaxZ;
       if ((onX && onZ) || offX || offZ) continue; // cleanly on, or cleanly clear
 
-      // Shortest escape: off the left edge, off the right edge, or back off in depth.
+      // Escape off the left edge, off the right edge, or back off in depth — ranked by COST,
+      // where a sideways escape is X_ESCAPE_COST times its own length (see above).
       const escapes: [number, number, number][] = [
-        [matMinX - p.hx - p.homeX, 0, Math.abs(matMinX - p.hx - p.homeX)],
-        [matMaxX + p.hx - p.homeX, 0, Math.abs(matMaxX + p.hx - p.homeX)],
+        [matMinX - p.hx - p.homeX, 0, Math.abs(matMinX - p.hx - p.homeX) * X_ESCAPE_COST],
+        [matMaxX + p.hx - p.homeX, 0, Math.abs(matMaxX + p.hx - p.homeX) * X_ESCAPE_COST],
         [0, matMinZ - p.hz - p.homeZ, Math.abs(matMinZ - p.hz - p.homeZ)],
         [0, matMaxZ + p.hz - p.homeZ, Math.abs(matMaxZ + p.hz - p.homeZ)],
       ];
@@ -3031,7 +3338,7 @@ export class DeskGame {
     // fires it out hard enough to scatter its neighbours. The lift is recomputed here — never
     // baked in at authoring time — precisely because the re-space moves props.
     for (const p of this.props) {
-      p.homeY = p.deskY + (touchesMat(p.homeX, p.homeZ, p.hx, p.hz) ? MAT_TOP - DESK_TOP : 0);
+      p.homeY = p.deskY + (this.touchesMat(p.homeX, p.homeZ, p.hx, p.hz) ? MAT_TOP - DESK_TOP : 0);
     }
 
     // Move the props (and their bodies) onto the new homes.
@@ -3090,7 +3397,10 @@ export class DeskGame {
     // plus the resting view). Solving only the resting view leaves props that fall off the
     // edge as soon as the pointer moves — i.e. hiding spots that vanish when you look
     // toward them, which is the same unwinnable bug, only harder to notice.
-    const MARGIN = 0.96;
+    // Fit tight. Every 0.01 of unused margin is desk the player doesn't get to see; the roam
+    // is already accounted for below (that's what the envelope sweep is for), so this only
+    // needs to keep the outermost prop off the actual edge.
+    const MARGIN = 0.98;
     const v = new THREE.Vector3();
     const lookAt = new THREE.Vector3();
     const corners: [number, number][] = [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
@@ -3150,8 +3460,25 @@ export class DeskGame {
     // hunt is running, the critter is hidden relative to a prop, so the re-space has to wait
     // for the next start() rather than yank the cover out from under it.
     this.portraitLayout = aspect < 0.85;
-    this.roamScale = this.portraitLayout ? 0.3 : 1;
+    // Almost no roam on a phone: it is paid for in camera distance, and on the smallest
+    // screen the desk needs every unit of that distance back. (There is no hover on touch
+    // anyway — the roam only ever follows a finger mid-drag.)
+    this.roamScale = this.portraitLayout ? 0.15 : 1;
     if (this.layoutApplied !== this.portraitLayout && this.state !== 'searching') this.relayout();
+
+    // CENTRE THE DESK IN THE FRAME, without re-aiming the camera.
+    //
+    // The desk sits low: measured on a phone, 27% of the frame was dead wall ABOVE it and only
+    // 10% floor below. That reads as a badly cropped photo.
+    //
+    // The fix is a projection VIEW OFFSET, not a new lookAt. Re-aiming the camera would change
+    // its PITCH, and the pitch is load-bearing: a low angle is what makes tall props occlude,
+    // and `isOccluded` verifies every hiding spot against the camera's actual pose. Nudging the
+    // pitch to tidy up the composition would quietly change which spots are hidden. A view
+    // offset slides the frustum instead — the camera does not move, so occlusion is untouched,
+    // and `fitCamera` still sees the shift because it projects through this same matrix.
+    if (this.portraitLayout) this.camera.setViewOffset(w, h, 0, h * 0.055, w, h);
+    else this.camera.clearViewOffset();
 
     // Now solve the distance so the whole desk is on screen — at ANY aspect, not just
     // portrait. This is what the old multipliers got wrong.

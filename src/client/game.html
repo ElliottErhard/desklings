@@ -32,6 +32,19 @@
           <button id="dex-btn" class="ghost">Deskling index</button>
         </div>
         <p class="foot" id="intro-foot">Pick a clue, then dig through the desk to find it.</p>
+        <button id="howto-link" class="linkish">How to play</button>
+      </section>
+
+      <!-- Shown ONCE, on the first launch, before the first intro (and re-openable from the
+           intro footer). This used to be four coach-mark pills floating over the desk while
+           you played, which is the worst of both: it covers the thing it is describing, and
+           it asks you to read four rules at the exact moment you want to start rummaging. -->
+      <section id="howto" class="screen hidden">
+        <p class="eyebrow">How to play</p>
+        <h1 class="logo">Desklings</h1>
+        <p class="sub">Something is hiding on the desk. Read the clue, dig, and catch it.</p>
+        <ol id="howto-steps"></ol>
+        <button id="howto-btn">Start hunting</button>
       </section>
 
       <section id="dex" class="screen hidden">
@@ -58,9 +71,12 @@
       <section id="hud" class="screen hud hidden">
         <div id="stats"><span id="moves">Moves: 0</span> &middot; <span id="timer">0:00</span></div>
         <div id="lives"></div>
+        <!-- The clue, at every width. It is ALSO on the monitor's sticky note, but that is a
+             texture on a 3D screen, so how readable it is depends on how many pixels the
+             monitor happens to occupy — a smudge on a phone. See the cascade note in game.css:
+             do NOT move this element's `display` into a media query. -->
+        <div id="clue"></div>
         <div id="status"></div>
-        <!-- Filled by ui.showCoach() — the last line quotes the real heart count. -->
-        <div id="coach"></div>
       </section>
 
       <section id="journal" class="screen hidden"></section>

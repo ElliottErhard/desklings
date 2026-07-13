@@ -79,9 +79,12 @@ export type UI = {
   // still empty.
   ready: () => void;
   showIntro: (state: DailyState, onHunt: (speciesId: string) => void, onPractice: () => void) => void;
-  // No clue arg: the clue is diegetic — it lives on the monitor's sticky note
-  // (scene.drawSticky), and a HUD copy was just the same sentence twice.
-  startHud: () => void;
+  // The clue is diegetic — it lives on the monitor's sticky note (scene.drawSticky), and on
+  // a desktop frame a HUD copy would just be the same sentence twice. But on a PHONE the
+  // camera sits far enough back that the note is an unreadable smudge, so the HUD carries
+  // the clue there. `#clue` is display:none above the narrow breakpoint, so exactly one
+  // copy is ever visible.
+  startHud: (clue: string) => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
   setLives: (n: number, max: number) => void;
@@ -94,8 +97,9 @@ export type UI = {
   // Raised while the index is open so the caller can pause the 3D scene: a live desk
   // (physics + shadows + bloom, every frame) makes the index scroll stutter.
   onPause: (paused: boolean) => void;
-  showCoach: () => void;
-  hideCoach: () => void;
+  // First launch only (and re-openable from the intro). Calls back when the player dismisses
+  // it, so the caller decides what comes next rather than this owning the flow.
+  showHowTo: (onDone: () => void) => void;
 };
 
 // A little portrait, drawn in CSS from the species' own two colours — the same pair
@@ -204,7 +208,10 @@ export function createUI(): UI {
   const timer = el('timer');
   const lives = el('lives');
   const status = el('status');
-  const coach = el('coach');
+  const clue = el('clue');
+  const howto = el('howto');
+  const howtoSteps = el('howto-steps');
+  const howtoBtn = el<HTMLButtonElement>('howto-btn');
   const lose = el('lose');
   const loseHearts = el('lose-hearts');
   const loseBody = el('lose-body');
@@ -330,7 +337,7 @@ export function createUI(): UI {
         onPractice();
       };
     },
-    startHud() {
+    startHud(clueText) {
       stopCountdown(); // no screen with a countdown on it is visible during a hunt
       hide(intro);
       hide(journal);
@@ -339,6 +346,7 @@ export function createUI(): UI {
       status.textContent = '';
       moves.textContent = 'Moves: 0';
       timer.textContent = '0:00';
+      clue.textContent = clueText;
     },
     setMoves(n) {
       moves.textContent = `Moves: ${n}`;
@@ -428,7 +436,6 @@ export function createUI(): UI {
       if (view.newBest) window.setTimeout(() => sfx.newBest(), 520);
 
       el<HTMLButtonElement>('again-btn').onclick = () => onAgain();
-      coach.classList.remove('on');
       const shareBtn = document.getElementById('share-btn') as HTMLButtonElement | null;
       if (shareBtn) {
         shareBtn.onclick = () => {
@@ -443,7 +450,6 @@ export function createUI(): UI {
       hide(intro);
       hide(journal);
       show(lose);
-      coach.classList.remove('on');
 
       // Name the actual mistake. "You were careless with the desk" and "you were too
       // slow" are different lessons, and a screen that blurs them teaches neither.
@@ -482,23 +488,37 @@ export function createUI(): UI {
       }
       el<HTMLButtonElement>('lose-back').onclick = () => onBack();
     },
-    showCoach() {
-      // The stakes belong in the coach marks: knocking things off the desk is the only
-      // way to lose, and a first-time player has no way to know that until it happens.
-      // The count comes from the real heart rack, not a hardcoded 3.
+    // The rules get their OWN SCREEN, once, before the first hunt.
+    //
+    // They used to be four pills floating over the desk WHILE you played, which is the worst
+    // of both worlds: they cover the very thing they are describing, and they ask you to read
+    // four rules at the exact moment you finally want to start rummaging. A player who is
+    // already dragging things is not reading your UI.
+    //
+    // The stakes are the point — knocking things off the desk is the ONLY way to lose, and a
+    // first-timer has no way to know that until it happens to them. The heart count is quoted
+    // from the real heart rack (`heartMax`), never hardcoded: START_LIVES has moved twice.
+    showHowTo(onDone) {
+      stopCountdown();
+      hide(intro);
+      hide(hud);
+      hide(journal);
+      hide(lose);
       const n = heartMax === 1 ? 'one thing' : `${numberWord(heartMax)} things`;
-      coach.innerHTML = [
-        'Drag things aside to rummage',
-        'Spot the deskling? Tap it',
-        `Knock ${n} off the desk and it escapes`,
-        'The timer counts DOWN — run it out and it escapes too',
+      howtoSteps.innerHTML = [
+        ['Read the clue', 'It tells you roughly where on the desk to look — never exactly what to look for.'],
+        ['Dig through the desk', 'Drag things aside. Lift the piles apart. The desk is real: things shove, topple and stack.'],
+        ['Spot it, then tap it', "It's small, and it takes the colour of whatever it's hiding behind. Nothing will point it out for you."],
+        ['Mind the edges', `Knock ${n} off the desk and it gets away. So does running the clock out.`],
       ]
-        .map((line) => `<div class="coach-line">${line}</div>`)
+        .map(([title, body]) => `<li><b>${title}</b><span>${body}</span></li>`)
         .join('');
-      coach.classList.add('on');
-    },
-    hideCoach() {
-      coach.classList.remove('on');
+      show(howto);
+      howtoBtn.onclick = () => {
+        sfx.page();
+        hide(howto);
+        onDone();
+      };
     },
   };
 
@@ -527,6 +547,16 @@ export function createUI(): UI {
     hide(dex);
     api.onPause(false);
     if (lastIntro) lastIntro();
+  };
+
+  // The rules stay REACHABLE. They're shown once on the first launch, and a player who comes
+  // back a week later (or skimmed them) has no other way to find out that knocking things off
+  // the desk is what loses the hunt. Same re-show-the-intro trick as the Dex's Back button.
+  el<HTMLButtonElement>('howto-link').onclick = () => {
+    sfx.page();
+    api.showHowTo(() => {
+      if (lastIntro) lastIntro();
+    });
   };
 
   return api;

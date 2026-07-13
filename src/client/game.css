@@ -46,6 +46,7 @@ body {
  * Everything that has to stay legible over the desk carries its own shadow. */
 #boot,
 #intro,
+#howto,
 #journal,
 #lose,
 #dex {
@@ -66,7 +67,8 @@ body {
  * intro can stay sheer because it's mostly big type and cards, which carry their own
  * backgrounds. */
 #journal,
-#lose {
+#lose,
+#howto {
   background:
     radial-gradient(130% 90% at 50% 44%, rgba(20, 17, 27, 0.7) 0%, rgba(18, 15, 24, 0.9) 55%, rgba(16, 13, 22, 0.97) 100%);
 }
@@ -563,6 +565,166 @@ button.ghost:hover {
   font-size: 1.5rem;
 }
 
+/* ---------------------------------------------------------------------------
+ * NARROW SCREENS (the Reddit mobile webview is ~375px wide).
+ *
+ * The desktop layout does not merely look cramped here, it BREAKS: three 208px cards laid
+ * out in a row wrap into a 3-high stack, which pushes "Practice hunt" and "Deskling index"
+ * clean off the bottom of the frame — on the platform where most of Reddit actually is.
+ * So on narrow frames the intro becomes a compact, scrollable column, and the cards are
+ * full-width rows instead of squares.
+ * ------------------------------------------------------------------------ */
+@media (max-width: 560px) {
+  /* Anchor the screens to the top and let them scroll. Centering content taller than the
+   * frame pushes its ends out through BOTH edges, where they can't be reached at all. */
+  #intro,
+  #howto,
+  #journal,
+  #lose {
+    justify-content: flex-start;
+    padding: 12px 10px 18px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .eyebrow {
+    font-size: 0.62rem;
+  }
+
+  .logo,
+  .lose-title,
+  #journal h1 {
+    font-size: clamp(1.8rem, 8vw, 2.4rem);
+  }
+
+  .sub {
+    font-size: 0.9rem;
+    max-width: 34ch;
+  }
+
+  .streak {
+    font-size: 0.82rem;
+  }
+
+  .foot {
+    font-size: 0.72rem;
+  }
+
+  /* Cards stack as full-width rows: a phone has width to give and no height to spare. */
+  #intro-targets {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 330px;
+    gap: 7px;
+    margin: 4px 0;
+  }
+
+  .card {
+    width: 100%;
+    min-height: 0;
+    padding: 9px 12px;
+    gap: 2px;
+  }
+
+  .card-tier {
+    font-size: 0.6rem;
+  }
+
+  .card-clue {
+    font-size: 0.82rem;
+  }
+
+  .card-name {
+    font-size: 1rem;
+  }
+
+  .card-state,
+  .card-rank {
+    font-size: 0.72rem;
+  }
+
+  .card-cta {
+    font-size: 0.82rem;
+  }
+
+  /* Both of these were falling off the bottom of the frame. */
+  .row {
+    width: 100%;
+    max-width: 330px;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .row button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 8px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+  }
+
+  .panel {
+    width: 100%;
+    max-width: 330px;
+    padding: 14px 12px;
+  }
+
+  /* Only the SIZE and the offset change on a phone — the note is styled once, at every width,
+   * above. Never put a `display` here (see the cascade note on the base rule).
+   *
+   * The width is held well short of the frame so the note stops short of the "HAVE YOU SEEN IT?"
+   * poster on the back wall, which it used to clip. The poster is set dressing, but a UI panel
+   * sitting half on top of it is the kind of thing that reads as unfinished at a glance. */
+  #clue {
+    top: 46px;
+    max-width: 72%;
+    padding: 11px 15px 10px;
+    font-size: 0.85rem;
+  }
+
+  #stats {
+    top: 12px;
+    right: 12px;
+    font-size: 0.92rem;
+  }
+
+  #lives {
+    top: 10px;
+    left: 12px;
+    font-size: 1.15rem;
+  }
+
+  #status {
+    font-size: 1.6rem;
+    max-width: 90%;
+    text-align: center;
+  }
+
+  #howto-steps {
+    gap: 11px;
+    max-width: 330px;
+  }
+
+  #howto-steps li {
+    padding-left: 36px;
+  }
+
+  #howto-steps li::before {
+    width: 24px;
+    height: 24px;
+    font-size: 0.85rem;
+  }
+
+  #howto-steps b {
+    font-size: 0.95rem;
+  }
+
+  #howto-steps span {
+    font-size: 0.8rem;
+  }
+}
+
 @media (max-width: 600px) {
   .dex-cards {
     grid-template-columns: repeat(2, 1fr);
@@ -593,6 +755,73 @@ button.ghost:hover {
   left: 18px;
   font-size: 1.4rem;
   letter-spacing: 2px;
+}
+
+/* The clue, in the HUD — AT EVERY WIDTH.
+ *
+ * This was diegetic-only (the monitor's sticky note) to avoid printing the same sentence
+ * twice. That rule was written before the game was played inside a Reddit embed. The note is
+ * a TEXTURE on a 3D monitor, so how readable it is depends on how many pixels the monitor
+ * happens to occupy — it is a smudge on a phone and marginal in a small desktop iframe. An
+ * unreadable clue is worse than a duplicated one, so the HUD copy is always on and the note
+ * is flavour.
+ *
+ * MIND THE CASCADE. Do NOT re-split this into a `display: none` base plus a `display: block`
+ * inside the mobile media query. That was the bug this replaces: the base rule sat AFTER the
+ * media query with the same specificity, so it won at every width, and the clue was hidden
+ * EVERYWHERE — phones ran the hunt with no clue at all, which is the one thing the mobile
+ * rule existed to prevent. */
+/* The clue reads as a NOTE LEFT ON THE DESK, not a HUD panel.
+ *
+ * As a dark rounded box with a yellow rail it was legible but it sat ON TOP of the game — a
+ * floating widget in a room made of wood, paper and lamplight. The room already has a material
+ * language (loose sheets, a sticky pad, a taped-up poster), so the clue borrows it: warm paper,
+ * dark ink, a torn top edge, a strip of tape, and a slight tilt so it looks placed rather than
+ * positioned. It is lit like everything else — a warm glow, as though it were sitting in the
+ * lamp's pool.
+ *
+ * Dark ink on pale paper is also MORE legible than pale text on a dark scrim, which matters:
+ * this element exists because the 3D sticky note is unreadable in a small Reddit iframe. */
+#clue {
+  position: absolute;
+  top: 54px;
+  left: 50%;
+  width: max-content;
+  max-width: 80%;
+  padding: 12px 20px 11px;
+  transform: translateX(-50%) rotate(-0.7deg);
+  background: linear-gradient(170deg, #f3e7c8 0%, #e6d6ae 100%);
+  color: #35291c;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 0.95rem;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+  /* Torn along the top, straight everywhere else — paper ripped off a pad. */
+  clip-path: polygon(
+    0 6px, 6% 2px, 13% 7px, 21% 1px, 29% 6px, 38% 2px, 47% 7px, 55% 2px,
+    64% 6px, 72% 1px, 81% 6px, 89% 2px, 96% 7px, 100% 3px,
+    100% 100%, 0 100%
+  );
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.55),
+    0 0 22px rgba(255, 190, 110, 0.14);
+}
+
+/* The strip of tape holding it down. */
+#clue::before {
+  content: '';
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 54px;
+  height: 17px;
+  transform: translateX(-50%) rotate(-2.5deg);
+  background: rgba(226, 232, 226, 0.32);
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+  border-right: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
 .heart {
@@ -746,32 +975,93 @@ button.ghost:hover {
   margin: 4px 0;
 }
 
-/* First-run coach marks: informational only, never trap input. */
-#coach {
-  position: absolute;
-  bottom: 56px;
-  left: 50%;
-  transform: translateX(-50%);
+/* HOW TO PLAY — its own screen, shown once on the first launch.
+ *
+ * This replaces four coach-mark pills that used to float over the desk WHILE you played. They
+ * covered the exact thing they were describing, and they asked the player to read four rules at
+ * the moment they finally wanted to start rummaging. Rules go before the game, not on top of it.
+ *
+ * Numbered steps, because this is a sequence (read → dig → spot → don't wreck it), not a list of
+ * facts. The numeral is drawn as a warm counter rather than a bullet so it reads as an ordered
+ * instruction at a glance. */
+#howto {
+  pointer-events: auto;
+}
+
+#howto-steps {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
+  width: 100%;
+  max-width: 440px;
+  margin: 10px 0 4px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  text-align: left;
+}
+
+#howto-steps li {
+  counter-increment: step;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 42px;
+}
+
+#howto-steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -1px;
+  display: flex;
   align-items: center;
-  opacity: 0;
-  transition: opacity 0.6s ease;
-  pointer-events: none;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid #ffcf6b66;
+  background: rgba(255, 207, 107, 0.1);
+  color: #ffcf6b;
+  font-family: Georgia, serif;
+  font-size: 0.95rem;
+  font-weight: 700;
 }
 
-#coach.on {
-  opacity: 1;
-}
-
-.coach-line {
-  background: rgba(26, 22, 34, 0.82);
-  border: 1px solid #4a4358;
-  border-radius: 12px;
-  padding: 8px 16px;
-  font-size: 1rem;
+#howto-steps b {
   color: #f3ecd8;
+  font-family: Georgia, serif;
+  font-size: 1.05rem;
+  font-weight: 400;
+}
+
+#howto-steps span {
+  color: #b9ad97;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+}
+
+/* A text button that doesn't look like a button — for secondary, always-available things
+ * (the rules) that must not compete with the three hunt cards. */
+.linkish {
+  margin-top: 2px;
+  padding: 4px 8px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: #9b9082;
+  font-size: 0.82rem;
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.linkish:hover {
+  background: none;
+  color: #ffcf6b;
+  transform: none;
 }
 
 .rating-title {
@@ -875,15 +1165,6 @@ button.ghost:hover {
 
   #status {
     font-size: 1.8rem;
-  }
-
-  .coach-line {
-    font-size: 0.85rem;
-    padding: 6px 12px;
-  }
-
-  #coach {
-    bottom: 42px;
   }
 
   .slot {

@@ -102,10 +102,19 @@ streak flat. Mirrored in `net.ts` (`lastCommonDay` → `lastDay`, old saves stil
   don't hardcode it again. If playtesting shows the desk is shedding props faster
   than a player can reasonably avoid, the fix is drop-off sensitivity / the edge
   lips, NOT quietly handing back hearts.
-- **The clue is diegetic — it lives ONLY on the monitor's sticky note**
-  (`drawSticky`, fed by `clueFor(species)` in `start()`). There is no `#clue` HUD
-  element any more; it printed the same sentence twice. `startHud()` takes no
-  argument. The HUD is moves + timer + hearts, nothing else.
+- **The clue is in the HUD, AT EVERY WIDTH** (`#clue`, set by `startHud(clue)`) — and NOWHERE
+  ELSE. It was diegetic-only for a while (a sticky note on the monitor), which was wrong and
+  shipped broken: the note is a TEXTURE on a 3D monitor, so its legibility scales with however
+  many pixels the monitor happens to occupy — a smudge on a phone, marginal in a small Reddit
+  desktop embed. For a while it was in BOTH places; **the sticky note is now gone entirely**
+  (`drawSticky`/`stickyCanvas`/`stickyTex` deleted, 2026-07-13, at the user's request), because
+  once the HUD clue is always on, the note is the same sentence printed twice — the second copy
+  unreadable. The HUD `#clue` is styled as a torn paper note (parchment, tape strip, slight
+  rotation) so the diegetic feel survives without the legibility cost.
+  **The cascade bug is the thing to remember:** the rule was `#clue { display: none }` at the
+  bottom of game.css plus a `display: block` inside the mobile media query ABOVE it — same
+  specificity, later rule wins, so the clue was hidden at EVERY width and phones ran the hunt
+  with **no clue at all** for a week. Never re-split `#clue`'s `display` across a media query.
 
 **Editing the layout — two hard rules.** (1) Keep the x-spread tight; and note the
 limit TIGHTENS as z grows, because front-of-desk props project widest in portrait
@@ -137,6 +146,47 @@ dim room. Three sources, no fake sun (`addLights()`):
   teal bottle, cream tissue). Albedo reads much brighter once the lamp hits it —
   when in doubt, go darker.
 
+## Performance: the frame is DRAW-CALL bound (2026-07-13)
+Measured on a phone-class profile (390x844 @dpr3, CPU throttled 4x — a stand-in for Reddit's
+mobile webview on mid-range hardware). The game ran at **23 FPS with 111 of 116 frames over
+33ms**. Where it actually went:
+
+| | |
+|---|---|
+| `world.step` (all 43 physics bodies) | **1.2ms** |
+| main scene render (`RenderPass`) | **33.8ms** |
+| `UnrealBloomPass` | 2.1ms |
+| `OutputPass` | 0.3ms |
+
+**The physics is not the problem and never was.** The scene was submitting **362 draw calls**
+for 272 meshes, and draw-call submission is CPU work — which is exactly what a phone is short
+of, and exactly what CPU throttling exposes. (The time is measured around `renderer.render`,
+which is CPU submission; GPU work is async and would NOT show up there.)
+
+Two props were burning a quarter of the entire frame:
+- **The Rubik's cube built 54 sticker meshes with 54 separate materials** — 55 draw calls for a
+  desk toy. Now merged with `mergeGeometries` into **one mesh per colour (6)**. Nothing inside
+  it ever moves relative to anything else inside it, so there was never a reason for more.
+- **The keyboard built 48 keycap meshes.** They can't be merged, because individual keys depress
+  when you type (`typeKeyboard`) and that juice is worth keeping — so they are ONE
+  `InstancedMesh`. `keyKeys` is now a plain `Object3D` per key (a transform holder, not a mesh);
+  the tweens only ever touch `.position`, so they neither know nor care, and `syncKeys()` copies
+  the transforms into the instance matrices. It only runs while something is tweening.
+
+**Result: 362 -> 267 draw calls, 23 -> 32 FPS, frames-over-budget 111/116 -> 34/111.**
+
+**DON'T freeze the shadow map.** It is the obvious next idea (the desk is static most of the
+time, so why re-render a 2048² map 60 times a second?) and it was **tried, implemented and
+measured: 21.9 FPS frozen vs 23.0 FPS not — no gain at all**, plus a real risk of a shadow left
+behind where a prop used to be. It was reverted. The shadow pass is not where the frame goes.
+**If you need more, cut draw calls** — merge the remaining multi-mesh static props (tissue 12,
+plant 12, notebook 9) rather than reaching for a clever render trick.
+
+**Measure in a single tab.** An early version of this investigation "proved" the shadow freeze
+was worth +34%; it was measuring a browser with a second copy of the game and a live Devvit
+webview running in background tabs, all competing for CPU. Also note a backgrounded tab throttles
+`requestAnimationFrame` to ~1Hz — if you measure 1 FPS, you are measuring nothing.
+
 ## Framing at ANY aspect (2026-07-13) — the camera is SOLVED, not tuned
 **Every prop must project inside the frame at every aspect ratio Reddit hands us, across
 the whole camera roam.** A prop off-frame is a hiding spot the player cannot see or reach,
@@ -158,16 +208,103 @@ envelope plus the resting view. Consequences to respect:
 - **The live camera in `update()` and the fit MUST use the same `ROAM`/`roamScale`.** If
   they disagree, props slide off the edge exactly where the fit promised they wouldn't.
 
-## Portrait = a NARROW, DEEP desk (2026-07-13)
-A phone frame is tall; the desk is wide. Fitting the width forces ~30 world-units of
-vertical coverage for a desk 2 units tall, so it read as a thin band with empty wall above
-and floor below (it filled **9%** of the height of a 390x844 frame). No camera setting fixes
-that — the camera isn't the problem, the SHAPE of what it must cover is.
+## Portrait gets its OWN DESK (2026-07-13, second pass — spec in docs/superpowers/specs/)
+A phone frame is tall; the desk is wide. Fitting the width shoves the camera back until the
+desk is a strip in a sea of dead wall. **No camera setting fixes this — the camera is not the
+problem, the SHAPE of what it has to cover is.**
 
-So on portrait (`aspect < 0.85`) `relayout()` re-spaces the desk: x-spread × 0.7, depth ×
-1.18. Depth projects onto screen HEIGHT at this camera angle, which is the axis a tall frame
-has to spare. Plus `roamScale` drops to 0.3 (touch has no hover; the roam was costing more
-in camera distance than it was worth). Result: camera z 24.3 → 16.2, props ~50% bigger.
+Re-spacing the PROPS was not enough (the first pass at this, x × 0.7 / depth × 1.18, still
+left the props filling only **35% of the height** of a phone frame). The props were already
+clamped to the desk's own edges, and the desk is 16 wide but only 7.2 deep — **there was no
+depth left to spread into.** So portrait now gets a different DESK: `DESK_P` 4.1 x 7.2
+half-extents (deeper than it is wide) vs `DESK_L` 8 x 3.6, applied by `applyDeskShape()`,
+which moves the static body, the lips, the mat (collider AND mesh) and the visual furniture
+together. Landscape is untouched (KX/KZ = 1), so the desktop view cannot regress.
+
+### The two ways a re-shaped desk QUIETLY DISABLES THE LIVES MECHANIC (2026-07-13)
+Both of these shipped, both were invisible in a screenshot, and both broke the only way to
+lose a hunt. **After changing `DESK_P`, check both.**
+
+1. **The APRON — bare desk between the outermost prop and the edge lip.** `DESK_P.hx` was
+   5.0 while the widest prop reached 3.54, leaving **1.46 units of empty desk** ringed by a
+   lip you cannot see. You shove something toward the edge and it just… stops, out in the
+   middle of nowhere, against an invisible wall. Narrowing `DESK_P.hx` to **4.1** cut the
+   apron to **0.56** (measured aprons now 0.56 / 0.70 left/right, 0.35 / 0.30 back/front).
+   **The desk's edges belong just outside the outermost prop** — a lip is only honest if
+   the player can see what it's the edge OF.
+2. **The DRAG CLAMP must come from the LIVE desk, never a literal.** `onMove` clamped the
+   drag target to `(-9, 9)` / `(-4.4, 5.2)` — the LANDSCAPE desk's edges, hardcoded. The
+   portrait desk runs to z ±7.2, so the front bound at **5.2 stopped every drag two units
+   short of the front edge**: carrying a prop off the front — the one deliberate way to
+   spend a life — was flat-out IMPOSSIBLE on a phone, and the -4.4 back bound fenced off
+   the entire rear third where the monitor and the plant live (you couldn't drag the plant
+   back to its own home). Now `±(deskHX + OVER_X)` and `-(deskHZ + OVER_BACK) … deskHZ +
+   OVER_FRONT`, which reproduces the old landscape numbers EXACTLY (verified: 9 / -4.4 /
+   5.2) and follows the desk. The front overhang is the biggest because that's the edge you
+   drop things off; the back is stingiest because a 1.4-tall WALL stands there.
+   **Verify by actually dragging one off** — the settle checks will not catch this. (Live
+   test: mug carried to z 8.8, released, fell, heart lost.)
+
+**THE PORTRAIT DESK IS AUTHORED (`PORTRAIT_POS`), NOT SCALED.** Scaling the landscape desk by
+(KX, KZ) keeps every prop's relative ORDER but destroys what the arrangement MEANS: the mouse
+(authored x 2.9) lands at 1.3, *inside* the keyboard's own footprint (the keyboard is 3.9 wide
+and centred), so the relaxation flings it somewhere arbitrary; the whole left column collapses
+in under the monitor. It produced a heap, not a workstation. So portrait is a SECOND authored
+layout — three columns (stationery / workstation / warm lamp corner), each spread down the
+DEPTH axis, which is both the axis a tall frame has spare and the axis a real desk is organised
+along. The monitor sits at the back (z −4.3) and the keyboard+mouse at the front (z +2.8), with
+the mat under both. `PORTRAIT_KX/KZ` survive only as the FALLBACK for a prop with no entry in
+the table, so adding a prop degrades gracefully instead of teleporting it.
+
+Three rules bind every entry in that table:
+- **TALL PROPS OCCLUDE EACH OTHER, and the lamp is the one that matters.** Moving the monitor
+  forward pushed the lamp back to z −5.04, BEHIND the tall speaker at −3.27 — and the speaker
+  ate the bulb, so **the hero light's warm glow vanished from the frame entirely.** The whole
+  look is "late-night desk lit by one lamp"; if you can't see the lamp, the scene is just dark.
+  The right column is now ordered plant (−6.4) → speaker (−5.2) → **lamp (−3.4), IN FRONT of
+  the speaker** → clock → mug. This is the same low camera angle that makes the hiding work, so
+  it will bite any tall prop you put behind another one. Screenshot after moving one.
+- **A prop must stay in its REGION.** `region` comes from the AUTHORED LANDSCAPE x and is never
+  recomputed, and the day's clue points at a region through a landmark ("the cold light from the
+  window" = left). Put a left-region prop on the right of the portrait desk and **the clue
+  silently starts lying.** Left props keep x <= −1.2, right props x >= +1.2. There is a check
+  for this in the verification script — run it.
+- **Keep |x| + hx <= ~3.4.** The WIDEST prop sets the camera distance for the whole desk, so one
+  prop reaching out shrinks everything. The **books** (hx 1.3) are the binding constraint and
+  nothing else is close. Overlapping them with the headphones in z was enough for the relaxation
+  to resolve sideways and drag them out to 3.96 — which cost every prop on the desk ~15% of its
+  size. They are now separated in DEPTH for exactly that reason.
+
+**The two scale dials, and why they are not interchangeable** (measured — do not eyeball these):
+- **`PORTRAIT_KX` (0.45) is the PROP-SIZE dial.** The WIDTH of the prop band is the only thing
+  that sets the camera distance, so narrowing x is the only thing that makes props bigger.
+- **`PORTRAIT_KZ` (1.9) is the FRAME-FILL dial**, and it is nearly free: it takes the height
+  fill from 0.52 to 0.71 and costs ~2px of prop size.
+- **Narrowing KX further BACKFIRES.** Past ~0.45 the measurements get worse, not better: a
+  deeper desk swings the front row toward the camera, front-of-desk props project WIDEST, and
+  the fit retreats to hold them. (KX 0.35 → 235px/69% width; KX 0.30 → 209px/54%.)
+
+Result at 500x828: props **84% x 35% → 84% x 61%** of the frame, **~24% bigger**, camera z
+15.3 → 12.7.
+
+**THE RE-SPACE IS ONLY AS GOOD AS THE AXIS IT SPENDS.** Two passes inside `relayout()` both
+defaulted to "resolve along the SHORTEST move", and in portrait that is exactly backwards —
+the shallow axis is x, which is the one the whole squeeze exists to save. Both quietly gave
+most of the squeeze back, and both are now cost-weighted toward depth:
+- **`Z_BIAS` (1.6) in the relaxation.** At bias 1 the props reached 4.04 in x when the squeeze
+  asked for 3.63. **1.6 is a measured optimum with a cliff right past it:** at 2.5 overlaps
+  appear and at 3 there are THIRTEEN — pushed too hard, the relaxation drives props into each
+  other in z, spawns new collisions and oscillates instead of converging. Don't raise it.
+- **`X_ESCAPE_COST` (3) in the un-straddle pass.** ONE prop straddling the mat's left edge was
+  escaping sideways (1.05 units) instead of backing out in depth (~1.9), landing at x −3.75
+  when it was asked for −2.70. Every other prop was exactly where it was put — but the fit has
+  to hold the WIDEST one, so a single prop was shrinking the entire desk. This pass is a
+  single pass, not an iterative solve, so a strong preference is safe here.
+
+**The mat is authored too (`MAT_P`), and it is sized to hold the keyboard AND the mouse, and
+nothing else.** Every other prop is placed clear of that box on purpose, so the un-straddle pass
+has nothing to do. Do not inflate it: a prop half-on the mat balances on a 0.06 step and rolls
+off, and the escape that fixes it spends the x axis.
 
 **Three things make this safe, and all three were learned by breaking it:**
 1. **Relax against the REAL COLLIDER SHAPES** (`colliderBoxes`), never `hx/hz`. The footprint
@@ -182,6 +319,14 @@ in camera distance than it was worth). Result: camera z 24.3 → 16.2, props ~50
    a step with nothing under its outer half, and a round one rolls off (the bottle rolled 1.2
    units). Straddlers are nudged clear, then relaxed AGAIN, then re-seated (`deskY` + the mat
    lift, recomputed — never baked in, because the re-space moves props on and off the mat).
+
+**Centring the desk in the frame uses a projection VIEW OFFSET, not a new `lookAt`.** The desk
+sat low (27% dead wall above it, 10% floor below). Re-aiming the camera to fix that would change
+its PITCH — and the pitch is load-bearing: a low angle is what makes tall props occlude, and
+`isOccluded` verifies every hiding spot against the camera's actual pose, so a cosmetic nudge
+would quietly change which spots are hidden. `camera.setViewOffset` slides the frustum instead:
+the camera does not move, occlusion is untouched, and `fitCamera` still sees the shift because it
+projects through the same matrix. Now 22% / 15%. Cleared in landscape (`clearViewOffset`).
 
 A re-space NEVER happens mid-hunt (`layoutApplied` vs `portraitLayout`): the critter is
 hidden relative to a prop, so moving the props under it would expose or swallow it. A pending
