@@ -37,7 +37,19 @@ export type LoseReason = 'wrecked' | 'timeout';
 // hx/hy/hz are the prop's half-extents, copied off its PhysSpec at registration.
 // They must live HERE, not on group.userData: register() overwrites userData with
 // {kind, category}, so userData.phys is gone by the time anything wants to read it.
-type Prop = { group: THREE.Group; body: CANNON.Body; hx: number; hy: number; hz: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; region: Region; tint: number; fallen: boolean; interact?: () => void };
+// baseX/baseZ are the AUTHORED position; homeX/homeZ are where the prop actually rests
+// under the current layout. They differ in portrait, where the desk is re-spaced narrower
+// and deeper to fit a phone frame (see relayout). The authored position stays the source
+// of truth so the transform is always applied to the original, never compounded.
+// `deskY` is the prop's resting height measured from the DESK, before the mat's thickness
+// is added. Kept separately because the mat is a real collider: a prop resting over it must
+// spawn on TOP of it, and the portrait re-space slides props on and off the mat, so the lift
+// has to be recomputed rather than baked in at authoring time.
+type Prop = { group: THREE.Group; body: CANNON.Body; hx: number; hy: number; hz: number; baseX: number; baseZ: number; deskY: number; homeX: number; homeY: number; homeZ: number; homeRotY: number; canHide: boolean; category: Category; region: Region; tint: number; fallen: boolean; interact?: () => void };
+
+// A world-space AABB of one collider shape. Used by the portrait re-space to separate props
+// by what they ACTUALLY collide with — see colliderBoxes().
+type Box = { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
 
 // Which third of the desk a prop lives in — the clue names one of these, so the
 // player rummages a neighbourhood rather than checking two named objects.
@@ -157,6 +169,22 @@ const DIFF: Record<Rarity, { scale: number; limit: number }> = {
 // ticks cut through. That is the only warning left now the hint pin is gone.
 const TICK_FROM = 10;
 const URGENT_FROM = 15;
+
+// How far the camera drifts toward the cursor (the parallax roam). `cur` runs -1..1, so
+// these are the maximum offsets from the resting camera.
+//
+// **The camera fit solves against this envelope** (`fitCamera`), not just the resting
+// view. Fitting only the resting view is not enough: the roam is a big angular sweep at
+// this distance, so a prop comfortably on screen at rest slides off the edge the moment
+// the player moves the pointer — and a prop off-frame is a hiding spot they cannot see or
+// reach. If you change these numbers, the fit follows automatically; that's the point of
+// them being here instead of inline.
+// Deliberately SMALL. The roam and the framing are in direct competition: every unit of
+// parallax is a unit the camera must retreat to keep the desk's edges on screen through
+// the sweep. The old roam (posX 1.1 / lookX 2.0) forced the camera back to z≈13, which
+// turned a close, tactile desk into a distant diorama filling 64% of the frame.
+// A close desk you can read beats a parallax you barely notice.
+const ROAM = { posX: 0.45, posY: 0.22, lookX: 0.7, lookY: 0.5 };
 // Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
 // fallen once (costing a life), then let it rest on the floor. It stays down.
 const FALL_Y = -0.8;
@@ -183,6 +211,23 @@ export class DeskGame {
   // would let the player peek behind cover without moving anything.
   private readonly camBasePos = new THREE.Vector3(0, 5.8, 8.4);
   private readonly camBaseLook = new THREE.Vector3(0, 0.55, -1.3);
+  // Every prop's corners — the points the camera fit must keep on screen. Measured from
+  // the real props after layout (see computeFitPoints), never hardcoded, so re-spacing the
+  // desk can't silently crop a hiding spot off the edge of the frame.
+  private fitPoints: THREE.Vector3[] = [];
+  // Which desk shape the frame WANTS (portrait = narrow + deep), and which one is actually
+  // applied. They can differ mid-hunt: re-spacing the desk while a critter is hidden would
+  // move the prop it is tucked behind, either exposing it or swallowing it. So a pending
+  // layout change waits for the next start().
+  private portraitLayout = false;
+  private layoutApplied: boolean | null = null;
+  // How much of the parallax roam is in play. The camera fit has to hold every prop on
+  // screen across the WHOLE roam envelope, so the roam is paid for in camera distance:
+  // measured on a phone, the desk reached only 0.84 of the frame at rest purely to leave
+  // room for a sweep that portrait barely uses (there is no hover on touch — the camera
+  // only follows a finger mid-drag). Trading most of it away buys a much closer desk,
+  // which is the better deal on the screen where the desk is smallest.
+  private roamScale = 1;
   private aimX = 0;
   private aimY = 0;
   private curX = 0;
@@ -377,6 +422,8 @@ export class DeskGame {
     this.renderer.domElement.addEventListener('pointerdown', (e) => this.onDown(e));
     window.addEventListener('pointermove', (e) => this.onMove(e));
     window.addEventListener('pointerup', (e) => this.onUp(e));
+    // Must precede resize(): the camera fit is solved against these points.
+    this.computeFitPoints();
     this.resize();
   }
 
@@ -711,7 +758,7 @@ export class DeskGame {
 
   // Create a dynamic body for a prop and wire it to its visual group. baseY lets
   // a prop start (and reset) above the desk — used for stacked props like books.
-  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP): Prop {
+  private register(group: THREE.Group, kind: SpotKind, category: Category, canHide: boolean, baseY = DESK_TOP, deskY = DESK_TOP): Prop {
     const phys = group.userData.phys as PhysSpec;
     const x = group.position.x;
     const z = group.position.z;
@@ -753,7 +800,11 @@ export class DeskGame {
     group.userData = { kind, category };
     // Capture the placement rotation NOW — group.rotation.y later reflects
     // whatever the physics tumbled it to, so we can't read "home" back off it.
-    const prop: Prop = { group, body, hx: phys.hx, hy, hz: phys.hz, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, region: regionOf(x), tint: dominantColor(group), fallen: false };
+    // `region` is derived from the AUTHORED x and never recomputed. The portrait layout
+    // squeezes the desk inward, which would otherwise shuffle props across the left/
+    // middle/right boundaries — and the clue names a region, so a prop that changes
+    // region on a phone would make the day's clue point at the wrong end of the desk.
+    const prop: Prop = { group, body, hx: phys.hx, hy, hz: phys.hz, baseX: x, baseZ: z, deskY, homeX: x, homeY: baseY, homeZ: z, homeRotY: group.rotation.y, canHide, category, region: regionOf(x), tint: dominantColor(group), fallen: false };
     this.props.push(prop);
     this.scene.add(group);
     return prop;
@@ -801,10 +852,14 @@ export class DeskGame {
       // DESK, so it has to be lifted by the mat's thickness too — otherwise the
       // bottom sheet of the pile spawns inside the mat, which is the whole bug.
       const lift = touchesMat(x, z, phys.hx, phys.hz) ? MAT_TOP - DESK_TOP : 0;
-      const baseY = (y ?? DESK_TOP) + lift;
+      const deskY = y ?? DESK_TOP;
+      const baseY = deskY + lift;
       g.position.set(x, baseY, z);
       g.rotation.y = ry;
-      return this.register(g, 'clutter', cat, canHide, baseY);
+      // deskY (the height WITHOUT the mat lift) is kept so the portrait re-space can
+      // recompute the lift: it slides props around, and a prop that moves onto the mat
+      // needs raising onto it — one that moves off it needs lowering back down.
+      return this.register(g, 'clutter', cat, canHide, baseY, deskY);
     };
     // A CLUTTERED desk: ~38 separately-simulated props. The clue names a REGION
     // (left / middle / right — see regionOf), so the player rummages a whole
@@ -2005,6 +2060,14 @@ export class DeskGame {
     this.drawScreen(clue);
     this.drawSticky(clue);
 
+    // A pending re-space (the frame changed shape mid-hunt, or since the last one) lands
+    // HERE — before the hiding spot is chosen, so the critter is hidden against the desk
+    // the player is about to see, not the one they were looking at a moment ago.
+    if (this.layoutApplied !== this.portraitLayout) {
+      this.relayout();
+      this.fitCamera();
+    }
+
     // Reset every prop to its home resting pose + orientation (from the stored
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
@@ -2766,8 +2829,11 @@ export class DeskGame {
       this.curX += (this.aimX - this.curX) * k;
       this.curY += (this.aimY - this.curY) * k;
     }
-    this.camera.position.set(this.camBasePos.x + this.curX * 1.1, this.camBasePos.y - this.curY * 0.5, this.camBasePos.z);
-    this.lookMix.set(this.camBaseLook.x + this.curX * 2.0, this.camBaseLook.y + this.curY * 1.3, this.camBaseLook.z);
+    // The same roamScale the camera fit solved against — if these two ever disagree, props
+    // slide off the frame edge exactly where the fit promised they wouldn't.
+    const r = this.roamScale;
+    this.camera.position.set(this.camBasePos.x + this.curX * ROAM.posX * r, this.camBasePos.y - this.curY * ROAM.posY * r, this.camBasePos.z);
+    this.lookMix.set(this.camBaseLook.x + this.curX * ROAM.lookX * r, this.camBaseLook.y + this.curY * ROAM.lookY * r, this.camBaseLook.z);
     if (this.state === 'found' || this.state === 'revealed') {
       // Ease in toward the critter — for the catch celebration, or to show the player
       // the spot they failed to find.
@@ -2783,30 +2849,313 @@ export class DeskGame {
     this.composer.render();
   }
 
+  // A prop's REAL collider volumes, in world space, at its home pose.
+  //
+  // Read off the cannon body rather than from hx/hy/hz, because those are the prop's
+  // FOOTPRINT and several props reach outside it by design — the pencils above the pen cup,
+  // the mug's handle, the monitor's screen housing. Anything that reasons about props
+  // touching each other has to use the shapes, or it is reasoning about a prop that doesn't
+  // exist.
+  private colliderBoxes(p: Prop): Box[] {
+    const out: Box[] = [];
+    const yaw = new THREE.Quaternion().setFromAxisAngle(UP, p.homeRotY);
+    const origin = new THREE.Vector3(p.homeX, p.homeY + p.hy, p.homeZ); // body origin = centre
+    const off = new THREE.Vector3();
+    const half = new THREE.Vector3();
+
+    p.body.shapes.forEach((shape, i) => {
+      const so = p.body.shapeOffsets[i]!;
+      off.set(so.x, so.y, so.z).applyQuaternion(yaw);
+      // Half-extents per shape type. Cylinders are Y-axis in cannon-es; take the radius on
+      // both horizontal axes. A rotated shape (the speaker's tweeter) is treated as its
+      // circumscribing box — conservative on purpose: erring large only adds clearance.
+      const s = shape as CANNON.Box & CANNON.Cylinder & CANNON.Sphere;
+      if (s.halfExtents) half.set(s.halfExtents.x, s.halfExtents.y, s.halfExtents.z);
+      else if (s.radiusTop !== undefined) {
+        const r = Math.max(s.radiusTop, s.radiusBottom ?? s.radiusTop);
+        half.set(r, (s.height ?? 0) / 2, r);
+      } else if (s.radius !== undefined) half.set(s.radius, s.radius, s.radius);
+      else half.set(0.2, 0.2, 0.2);
+
+      // Yaw can swing a long shape across the axes, so grow the box to cover the rotation
+      // rather than pretending the prop is axis-aligned.
+      const c = Math.abs(Math.cos(p.homeRotY));
+      const sn = Math.abs(Math.sin(p.homeRotY));
+      const hx = half.x * c + half.z * sn;
+      const hz = half.x * sn + half.z * c;
+      const cx = origin.x + off.x;
+      const cy = origin.y + off.y;
+      const cz = origin.z + off.z;
+      out.push({ minX: cx - hx, maxX: cx + hx, minY: cy - half.y, maxY: cy + half.y, minZ: cz - hz, maxZ: cz + hz });
+    });
+    return out;
+  }
+
+  // Re-space the desk for the current frame shape.
+  //
+  // A phone frame is TALL and the desk is WIDE. Fitting the width forces the camera so far
+  // back that its vertical coverage becomes ~30 world units for a desk barely 2 units tall
+  // — so the desk reads as a thin band with empty wall above and empty floor below, and no
+  // camera setting can fix that, because the camera is not the problem: the SHAPE of what
+  // it has to cover is.
+  //
+  // So on portrait, change the shape. Squeeze the x-spread and stretch the depth. At this
+  // camera angle depth projects onto screen HEIGHT, which is the axis a tall frame has to
+  // spare — a narrow, deep desk fills a phone the way a wide, shallow one fills a monitor.
+  //
+  // The danger is FOOTPRINT OVERLAP: squeezing x pushes neighbours into each other, and two
+  // props whose footprints intersect at rest interpenetrate and get violently shoved apart
+  // on physics step 1 (it cascades — the whole desk scatters). So the squeeze is followed by
+  // a relaxation pass that separates any pair that ends up overlapping.
+  private relayout(): void {
+    const portrait = this.portraitLayout;
+    const KX = portrait ? 0.7 : 1;
+    const KZ = portrait ? 1.18 : 1;
+    // Stay on the desk: it's a static box of half-extents 8 x 3.6, and a prop nudged past
+    // the edge by the relaxation would just fall off and cost a life on frame one.
+    const LIM_X = 7.7;
+    const LIM_Z = 3.4;
+    const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v));
+
+    for (const p of this.props) {
+      p.homeX = clamp(p.baseX * KX, LIM_X - p.hx);
+      p.homeZ = clamp(p.baseZ * KZ, LIM_Z - p.hz);
+    }
+
+    // Separate the props that now collide — tested against their REAL COLLIDER SHAPES, not
+    // their hx/hz footprint.
+    //
+    // The footprint is bookkeeping and it LIES about several props: the mug's handle, the
+    // pencils standing out of the pen holder, and the monitor's screen housing all reach
+    // well outside it (that's exactly why MAX_CARRY_Y and the housing rules exist). Relaxing
+    // on footprints alone left real shapes interpenetrating, and the solver ejected them on
+    // step 1 — measured: one prop launched 1.2 units sideways, the speaker climbed on top of
+    // its neighbour, settle drift 1.37 (healthy is ~0.03).
+    //
+    // The Y test is equally load-bearing: books and sheets are separate bodies stacked ON
+    // each other, so they overlap in x/z BY DESIGN. Relaxing without checking height would
+    // treat every stack as a collision and blow the piles apart — destroying the
+    // excavate-a-layer-at-a-time hunt the desk is built around.
+    const GAP = 0.05;
+    const boxes = new Map<Prop, Box[]>();
+    const refresh = (p: Prop): void => {
+      boxes.set(p, this.colliderBoxes(p));
+    };
+    for (const p of this.props) refresh(p);
+
+    const relax = (): void => {
+    for (let iter = 0; iter < 140; iter++) {
+      let hits = 0;
+      for (let i = 0; i < this.props.length; i++) {
+        for (let j = i + 1; j < this.props.length; j++) {
+          const a = this.props[i]!;
+          const b = this.props[j]!;
+          let penX = 0;
+          let penZ = 0;
+          // Worst overlap across every shape pair. Any single intersecting pair is enough
+          // to make the solver fire them apart.
+          for (const ba of boxes.get(a)!) {
+            for (const bb of boxes.get(b)!) {
+              if (ba.maxY <= bb.minY + 0.02 || bb.maxY <= ba.minY + 0.02) continue; // stacked
+              const ox = Math.min(ba.maxX, bb.maxX) - Math.max(ba.minX, bb.minX) + GAP;
+              const oz = Math.min(ba.maxZ, bb.maxZ) - Math.max(ba.minZ, bb.minZ) + GAP;
+              if (ox <= 0 || oz <= 0) continue;
+              penX = Math.max(penX, ox);
+              penZ = Math.max(penZ, oz);
+            }
+          }
+          if (penX <= 0 || penZ <= 0) continue;
+          hits++;
+          // Push along the axis of least penetration — the smallest correction, i.e. the one
+          // that disturbs the authored layout least.
+          if (penZ <= penX) {
+            const dir = a.homeZ <= b.homeZ ? -1 : 1;
+            a.homeZ = clamp(a.homeZ + dir * penZ * 0.5, LIM_Z - a.hz);
+            b.homeZ = clamp(b.homeZ - dir * penZ * 0.5, LIM_Z - b.hz);
+          } else {
+            const dir = a.homeX <= b.homeX ? -1 : 1;
+            a.homeX = clamp(a.homeX + dir * penX * 0.5, LIM_X - a.hx);
+            b.homeX = clamp(b.homeX - dir * penX * 0.5, LIM_X - b.hx);
+          }
+          refresh(a);
+          refresh(b);
+        }
+      }
+      if (hits === 0) break;
+    }
+    };
+    relax();
+
+    // No prop may STRADDLE THE EDGE OF THE MAT.
+    //
+    // The mat is a real 0.06-tall static collider, and `touchesMat` raises anything that
+    // overlaps it *at all* onto its top. So a prop the re-space leaves half-on and half-off
+    // is balanced on a step, with nothing under its outer half — and a round prop simply
+    // rolls off it. (Measured: the bottle sat with its rim 0.04 past the mat's edge, toppled,
+    // and rolled 1.2 units across the desk. Everything else settled at 0.03.)
+    //
+    // So: any straddler gets nudged clear by the shortest move that resolves it.
+    const matMinX = MAT_CX - MAT_HX;
+    const matMaxX = MAT_CX + MAT_HX;
+    const matMinZ = MAT_CZ - MAT_HZ;
+    const matMaxZ = MAT_CZ + MAT_HZ;
+    for (const p of this.props) {
+      const onX = p.homeX - p.hx >= matMinX && p.homeX + p.hx <= matMaxX;
+      const onZ = p.homeZ - p.hz >= matMinZ && p.homeZ + p.hz <= matMaxZ;
+      const offX = p.homeX + p.hx <= matMinX || p.homeX - p.hx >= matMaxX;
+      const offZ = p.homeZ + p.hz <= matMinZ || p.homeZ - p.hz >= matMaxZ;
+      if ((onX && onZ) || offX || offZ) continue; // cleanly on, or cleanly clear
+
+      // Shortest escape: off the left edge, off the right edge, or back off in depth.
+      const escapes: [number, number, number][] = [
+        [matMinX - p.hx - p.homeX, 0, Math.abs(matMinX - p.hx - p.homeX)],
+        [matMaxX + p.hx - p.homeX, 0, Math.abs(matMaxX + p.hx - p.homeX)],
+        [0, matMinZ - p.hz - p.homeZ, Math.abs(matMinZ - p.hz - p.homeZ)],
+        [0, matMaxZ + p.hz - p.homeZ, Math.abs(matMaxZ + p.hz - p.homeZ)],
+      ];
+      escapes.sort((a, b) => a[2] - b[2]);
+      const [dx, dz] = escapes[0]!;
+      p.homeX = clamp(p.homeX + dx, LIM_X - p.hx);
+      p.homeZ = clamp(p.homeZ + dz, LIM_Z - p.hz);
+      refresh(p);
+    }
+
+    // Getting off the mat's edge can push a prop into a neighbour, so relax once more. The
+    // two constraints are solved in this order — separate, un-straddle, separate — because
+    // a prop pressed against its neighbour is a lesser evil than one balanced on a step: the
+    // solver can resolve a small overlap, but nothing stops a bottle rolling off a lip.
+    relax();
+
+    // Re-seat every prop on whatever it is now standing on. A prop that moved onto the mat
+    // must spawn on TOP of it: spawning at DESK_TOP would bury it 0.06 inside, and the solver
+    // fires it out hard enough to scatter its neighbours. The lift is recomputed here — never
+    // baked in at authoring time — precisely because the re-space moves props.
+    for (const p of this.props) {
+      p.homeY = p.deskY + (touchesMat(p.homeX, p.homeZ, p.hx, p.hz) ? MAT_TOP - DESK_TOP : 0);
+    }
+
+    // Move the props (and their bodies) onto the new homes.
+    for (const p of this.props) {
+      p.body.velocity.setZero();
+      p.body.angularVelocity.setZero();
+      p.body.position.set(p.homeX, p.homeY + p.hy, p.homeZ);
+      p.body.quaternion.setFromEuler(0, p.homeRotY, 0);
+      p.group.position.set(p.homeX, p.homeY, p.homeZ);
+      p.group.rotation.set(0, p.homeRotY, 0);
+    }
+    this.scene.updateMatrixWorld(true);
+    this.layoutApplied = portrait;
+    this.computeFitPoints();
+  }
+
+  // The points the camera fit has to keep in frame: the eight corners of EVERY PROP.
+  //
+  // Not the corners of one big bounding box around them all — a union box has corners no
+  // prop occupies (the far-left prop is not also the front-most and the tallest), and
+  // fitting those phantom points shoves the camera back and shrinks the desk for nothing.
+  // Fit the real geometry and the desk fills the frame.
+  private computeFitPoints(): void {
+    this.fitPoints = [];
+    for (const prop of this.props) {
+      // A prop's group origin is its BASE, so it occupies homeY .. homeY + 2*hy.
+      for (const dx of [-prop.hx, prop.hx]) {
+        for (const dz of [-prop.hz, prop.hz]) {
+          this.fitPoints.push(new THREE.Vector3(prop.homeX + dx, prop.homeY, prop.homeZ + dz));
+          this.fitPoints.push(new THREE.Vector3(prop.homeX + dx, prop.homeY + prop.hy * 2, prop.homeZ + dz));
+        }
+      }
+    }
+  }
+
+  // Every prop must project INSIDE the frame, at every aspect ratio Reddit hands us.
+  // This is not a cosmetic rule: a prop off-frame is a hiding spot the player cannot see
+  // or reach, so the critter can be hidden somewhere unwinnable.
+  //
+  // This used to be hand-tuned multipliers gated on `narrow = max(0, 1 - aspect)`, i.e.
+  // they only did anything in PORTRAIT. Every aspect from 1.0 to ~1.7 — which is most
+  // desktop embeds — got no compensation at all, and the desk simply overflowed the
+  // sides: measured 13 props off-screen at 1:1, NINE of them hiding spots.
+  //
+  // So don't hand-tune it. Solve it: push the camera back along its OWN view axis until
+  // the play box fits, with a margin. The angle never changes (the low camera is what
+  // makes tall props occlude, which the hiding depends on) — only the distance does.
+  private fitCamera(): void {
+    const look = this.camBaseLook;
+    // The fixed viewing direction, preserved exactly: we only slide along it.
+    const dir = new THREE.Vector3().subVectors(this.camBasePos, look).normalize();
+    let dist = this.camBasePos.distanceTo(look);
+
+    // Converge on the distance where the outermost prop corner sits just inside the frame,
+    // evaluated across the WHOLE ROAM ENVELOPE (the four extremes of the parallax drift,
+    // plus the resting view). Solving only the resting view leaves props that fall off the
+    // edge as soon as the pointer moves — i.e. hiding spots that vanish when you look
+    // toward them, which is the same unwinnable bug, only harder to notice.
+    const MARGIN = 0.96;
+    const v = new THREE.Vector3();
+    const lookAt = new THREE.Vector3();
+    const corners: [number, number][] = [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+    for (let i = 0; i < 20; i++) {
+      let worst = 0;
+      for (const [cx, cy] of corners) {
+        const r = this.roamScale;
+        this.camera.position.copy(look).addScaledVector(dir, dist);
+        this.camera.position.x += cx * ROAM.posX * r;
+        this.camera.position.y -= cy * ROAM.posY * r;
+        lookAt.set(look.x + cx * ROAM.lookX * r, look.y + cy * ROAM.lookY * r, look.z);
+        this.camera.lookAt(lookAt);
+        this.camera.updateMatrixWorld(true);
+        this.camera.updateProjectionMatrix();
+        for (const c of this.fitPoints) {
+          v.copy(c).project(this.camera);
+          worst = Math.max(worst, Math.abs(v.x), Math.abs(v.y));
+        }
+      }
+      if (Math.abs(worst - MARGIN) < 0.01) break;
+      dist *= worst / MARGIN; // too big → back off; too small → come closer
+      dist = Math.min(Math.max(dist, 6), 60);
+    }
+    this.camBasePos.copy(look).addScaledVector(dir, dist);
+    this.camera.position.copy(this.camBasePos);
+    this.camera.lookAt(look);
+    this.camera.updateProjectionMatrix();
+  }
+
   resize(): void {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     if (w === 0 || h === 0) return;
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.camera.aspect = w / h;
-    // Portrait phones: widen the FOV and pull back so the desk stays in frame.
-    // Portrait phones must pull back HARD — much further than looks necessary.
-    // This isn't cosmetic: any prop pushed off-frame is a hiding spot the player
-    // can't see or reach, and with the old pull-back 7 of the 13 hideable props
-    // (including BOTH 'green' ones) fell outside a 390x844 frame — so a "green"
-    // clue was unwinnable on a phone. These multipliers are solved so every prop
-    // projects inside the frame with a margin. If you re-space the desk, re-check
-    // it: project each prop and confirm |ndc.x| < 1.
-    const narrow = Math.max(0, 1 - this.camera.aspect);
-    this.camera.fov = 44 + narrow * 33;
-    this.camBasePos.set(0, 5.8 + narrow * 8.5, 8.4 + narrow * 25);
-    // Pulling back for portrait leaves a wide desk floating in a tall frame with
-    // ~38% of the height wasted on empty floor in front of it. Raising the look
-    // target pitches that foreground out of the bottom and fills the top with
-    // the wall/poster instead. Landscape is unaffected (narrow = 0).
-    this.camBaseLook.set(0, 0.55 + narrow * 5, -1.3);
-    this.camera.updateProjectionMatrix();
+    const aspect = w / h;
+    this.camera.aspect = aspect;
+
+    // A tall frame showing a wide desk is mostly empty wall and floor: fitting the desk's
+    // WIDTH forces the camera so far back that the desk becomes a thin strip (measured:
+    // it filled 9% of the height of a 390x844 phone frame).
+    //
+    // Two levers, both aimed at giving the desk more of the frame:
+    //   FOV widens as the frame narrows, so the camera doesn't have to retreat as far.
+    //   PITCH steepens as the frame narrows: looking further down maps the desk's DEPTH
+    //   onto screen height, and depth is the axis a tall frame has room for. A wide desk
+    //   in a tall window wants to be seen more from above.
+    // The pitch is capped — go fully top-down and tall props stop occluding, which would
+    // gut the hiding the whole game rests on.
+    const narrow = Math.max(0, Math.min(1, 1 - aspect));
+    this.camera.fov = 44 + narrow * 26;
+    this.camBasePos.set(0, 5.8 + narrow * 6.0, 8.4);
+    this.camBaseLook.set(0, 0.55 + narrow * 0.7, -1.3 - narrow * 0.6);
+
+    // A tall frame gets the narrow, deep desk (see relayout). Apply it now if we can; if a
+    // hunt is running, the critter is hidden relative to a prop, so the re-space has to wait
+    // for the next start() rather than yank the cover out from under it.
+    this.portraitLayout = aspect < 0.85;
+    this.roamScale = this.portraitLayout ? 0.3 : 1;
+    if (this.layoutApplied !== this.portraitLayout && this.state !== 'searching') this.relayout();
+
+    // Now solve the distance so the whole desk is on screen — at ANY aspect, not just
+    // portrait. This is what the old multipliers got wrong.
+    this.fitCamera();
   }
 }
 

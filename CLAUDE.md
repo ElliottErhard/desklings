@@ -137,14 +137,61 @@ dim room. Three sources, no fake sun (`addLights()`):
   teal bottle, cream tissue). Albedo reads much brighter once the lamp hits it —
   when in doubt, go darker.
 
-**Mobile fairness rule (learned the hard way):** keep the props' x-spread tight
-(roughly `|x| <= 6.5`). On a portrait phone the camera must pull back far enough
-to fit the WIDEST prop, so every extra unit of spread shrinks the desk into an
-unreadable strip. Worse, **any prop pushed off-frame is a hiding spot the player
-cannot see or reach** — before this pass, 7 of the 13 `canHide` props (including
-BOTH `green` ones) fell outside a 390x844 frame, so a "green" clue was
-*unwinnable on a phone*. If you re-space the desk, re-verify: project every prop
-and confirm `|ndc.x| < 1` in portrait. Spread depth (z) instead — it's free.
+## Framing at ANY aspect (2026-07-13) — the camera is SOLVED, not tuned
+**Every prop must project inside the frame at every aspect ratio Reddit hands us, across
+the whole camera roam.** A prop off-frame is a hiding spot the player cannot see or reach,
+i.e. an unwinnable hunt. This is a fairness rule, not a cosmetic one.
+
+It used to be hand-tuned multipliers gated on `narrow = max(0, 1 - aspect)` — which only
+did anything in PORTRAIT. **Every aspect from 1.0 to ~1.7 (i.e. most desktop embeds) got no
+compensation at all**: measured 13 props off-screen at 1:1, NINE of them hiding spots.
+
+Now `fitCamera()` SOLVES it: it slides the camera along its own view axis until the
+outermost prop corner sits inside the frame, evaluated at the four extremes of the roam
+envelope plus the resting view. Consequences to respect:
+- **`computeFitPoints()` uses the REAL props** (every prop's 8 corners), not a union
+  bounding box — a union box has corners no prop occupies and fitting them shoves the
+  camera back for nothing. Re-space the desk and the fit follows automatically.
+- **`ROAM` is paid for in camera distance.** Every unit of parallax is a unit the camera
+  must retreat to keep the edges on screen through the sweep. The old roam forced z≈13 and
+  turned a close desk into a diorama. Raising `ROAM` silently shrinks the desk — don't.
+- **The live camera in `update()` and the fit MUST use the same `ROAM`/`roamScale`.** If
+  they disagree, props slide off the edge exactly where the fit promised they wouldn't.
+
+## Portrait = a NARROW, DEEP desk (2026-07-13)
+A phone frame is tall; the desk is wide. Fitting the width forces ~30 world-units of
+vertical coverage for a desk 2 units tall, so it read as a thin band with empty wall above
+and floor below (it filled **9%** of the height of a 390x844 frame). No camera setting fixes
+that — the camera isn't the problem, the SHAPE of what it must cover is.
+
+So on portrait (`aspect < 0.85`) `relayout()` re-spaces the desk: x-spread × 0.7, depth ×
+1.18. Depth projects onto screen HEIGHT at this camera angle, which is the axis a tall frame
+has to spare. Plus `roamScale` drops to 0.3 (touch has no hover; the roam was costing more
+in camera distance than it was worth). Result: camera z 24.3 → 16.2, props ~50% bigger.
+
+**Three things make this safe, and all three were learned by breaking it:**
+1. **Relax against the REAL COLLIDER SHAPES** (`colliderBoxes`), never `hx/hz`. The footprint
+   lies: the pencils, the mug handle and the monitor housing all reach outside it. Relaxing
+   on footprints left real shapes interpenetrating and the solver ejected them — drift 1.37,
+   a prop launched 1.2 units, the speaker riding on its neighbour.
+2. **The Y test in the relaxation is load-bearing.** Books and sheets are separate bodies
+   STACKED on each other, so they overlap in x/z by design. Relax without checking height
+   and you blow every pile apart, destroying the excavate-a-layer-at-a-time hunt.
+3. **No prop may STRADDLE THE MAT'S EDGE.** The mat is a real 0.06-tall collider and
+   `touchesMat` raises anything overlapping it onto its top — so a half-on prop balances on
+   a step with nothing under its outer half, and a round one rolls off (the bottle rolled 1.2
+   units). Straddlers are nudged clear, then relaxed AGAIN, then re-seated (`deskY` + the mat
+   lift, recomputed — never baked in, because the re-space moves props on and off the mat).
+
+A re-space NEVER happens mid-hunt (`layoutApplied` vs `portraitLayout`): the critter is
+hidden relative to a prop, so moving the props under it would expose or swallow it. A pending
+change lands at the next `start()`, before the hiding spot is chosen. `region` is derived
+from the AUTHORED `baseX` and never recomputed, or props would drift across the
+left/middle/right boundaries on a phone and the day's clue would point at the wrong end.
+
+**Verify after ANY layout change** (all of these, on both orientations): zero collider
+overlaps at rest, settle drift < 0.3 (healthy ~0.05), zero moving bodies, and zero `canHide`
+props off-frame across the roam envelope.
 
 ## Visual style (2026-07-11 upgrade; overhauled same day)
 Cohesive **stylized workstation** (Route A: upgraded in-code, NOT external models
@@ -186,11 +233,11 @@ strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
     four-chord minor-7th pad, sparse pentatonic bells, brushed pulse, scheduled a bar ahead
     so it never loops audibly and needs no asset. `MUSIC_LEVEL` is deliberately LOW (0.14):
     the game's whole sensory job is letting you hear a knock and spot a critter.
-  - **THERE IS NO ON-SCREEN MUTE.** `#mute-btn` was removed at the user's request (it
-    floated over the desk, which is the game). **`M` is the only sound control** — hence the
-    `M mutes.` line in the intro footer; a control nobody can find is not a control.
-    **Known, accepted cost: Reddit mobile has no way to mute at all.** That is why the music
-    default has to stay unobtrusive. Don't raise `MUSIC_LEVEL` casually.
+  - **THERE IS NO ON-SCREEN MUTE, AND NO HINT OF ONE.** `#mute-btn` was removed at the
+    user's request (it floated over the desk, which is the game), and the `M mutes.` line in
+    the intro footer was removed too (2026-07-13). `M` still toggles sound; it is simply not
+    advertised. **Known, accepted cost: Reddit mobile has no way to mute at all** — which is
+    exactly why `MUSIC_LEVEL` must stay unobtrusive. Don't raise it casually.
 - **Rating + PB**: `ratingFor(moves)` in ui.ts (Eagle-eyed ≤5 / Sharp ≤12 /
   Thorough ≤22 / Demolition crew) — a flavour title, NOT a ranking. PB stored as
   `"moves|ms"` string in localStorage (`desklings-best`, no JSON casts) — daily

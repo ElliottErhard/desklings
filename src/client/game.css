@@ -832,20 +832,6 @@ button.ghost:hover {
   }
 }
 
-/* The only sound control there is, so it gets to look like a key. */
-.key-hint {
-  display: inline-block;
-  min-width: 1.1em;
-  padding: 1px 5px;
-  border: 1px solid #5a5270;
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  background: rgba(30, 26, 40, 0.8);
-  color: #cfc4e0;
-  font-size: 0.78em;
-  font-weight: bold;
-  text-align: center;
-}
 
 /* Quality floor: keyboard users can see where they are, and nothing lurches for
  * anyone who asked the OS for less motion. */
