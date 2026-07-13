@@ -28,19 +28,33 @@ export type Species = {
   blurb: string;
 };
 
+// The roster is the RETENTION SPINE. Only three species surface on a given day (one
+// per tier, `dailyTrio`), and a species is only catchable on a day it surfaces — so
+// completing the index is necessarily a many-day job, and the daily trio is a reason
+// to come back rather than a task to grind out in one sitting. Adding species makes
+// the chase longer; it does not make any single day longer.
+//
+// Every species needs a silhouette in `addSpeciesFeatures()` (scene.ts) or it ships as
+// a palette swap of the base blob, which defeats the point of collecting it.
 export const SPECIES: Species[] = [
   // Common — the accessible daily anchor.
   { id: 'dustling', name: 'Dustling', rarity: 'Common', color: 0xbcae97, shade: 0x968970, weight: 30, likes: 'paper', haunt: 'left', blurb: 'A shy ball of desk fluff. Sneezes glitter.' },
   { id: 'clipling', name: 'Clipling', rarity: 'Common', color: 0x9fb0bd, shade: 0x788894, weight: 30, likes: 'dark', haunt: 'middle', blurb: 'Woven from tangled paperclips. Always a little cold.' },
   { id: 'crumbz', name: 'Crumbz', rarity: 'Common', color: 0xd0954f, shade: 0xa5723a, weight: 25, likes: 'warm', haunt: 'right', blurb: 'Lives off forgotten snacks. Insufferably smug.' },
+  { id: 'smudge', name: 'Smudge', rarity: 'Common', color: 0xc3b3ce, shade: 0x8f819c, weight: 26, likes: 'paper', haunt: 'middle', blurb: 'Eraser dust that learned to sulk. Leaves grey fingerprints.' },
+  { id: 'sprout', name: 'Sprout', rarity: 'Common', color: 0x9dc98a, shade: 0x6d9a5c, weight: 24, likes: 'green', haunt: 'right', blurb: 'Drops a leaf every time you startle it. It has many leaves.' },
   // Rare — a tougher bonus chase.
   { id: 'inkwisp', name: 'Inkwisp', rarity: 'Rare', color: 0x6f7bd6, shade: 0x515bb0, weight: 15, likes: 'tech', haunt: 'middle', blurb: 'A spilled thought that learned how to run.' },
   { id: 'glimmer', name: 'Glimmer', rarity: 'Rare', color: 0x54d3c2, shade: 0x2fa091, weight: 12, likes: 'green', haunt: 'right', blurb: 'Hums faintly. Your lost things gather where it sleeps.' },
   { id: 'sparkfly', name: 'Sparkfly', rarity: 'Rare', color: 0x5ad0e0, shade: 0x2f9fb0, weight: 12, likes: 'tech', haunt: 'left', blurb: 'A loose spark that never found its wire.' },
+  { id: 'staplet', name: 'Staplet', rarity: 'Rare', color: 0xc2cad2, shade: 0x88919b, weight: 11, likes: 'tech', haunt: 'right', blurb: 'Bites once, then spends the rest of the day regretting it.' },
+  { id: 'lampmoth', name: 'Lampmoth', rarity: 'Rare', color: 0xe8d7a8, shade: 0xb5a074, weight: 10, likes: 'warm', haunt: 'left', blurb: 'Circles the lamp all night and calls it a career.' },
   // Legendary — small, well-hidden, hints latest.
   { id: 'ember', name: 'Ember', rarity: 'Legendary', color: 0xff9a52, shade: 0xe06f2f, weight: 5, likes: 'warm', haunt: 'right', blurb: 'Warm to the touch. Naps in the steam off your coffee.' },
   { id: 'aurora', name: 'Aurora', rarity: 'Legendary', color: 0x8affc8, shade: 0x3fd0a0, weight: 4, likes: 'green', haunt: 'left', blurb: 'Sheds a soft light. Only the patient ever meet it.' },
   { id: 'nocturne', name: 'Nocturne', rarity: 'Legendary', color: 0x9a86e0, shade: 0x6a56b0, weight: 4, likes: 'dark', haunt: 'middle', blurb: 'A pocket of midnight. Blinks with borrowed stars.' },
+  { id: 'quill', name: 'Quill', rarity: 'Legendary', color: 0xd9aee4, shade: 0xa276b0, weight: 4, likes: 'paper', haunt: 'middle', blurb: 'Writes one true sentence a year and hides until it comes.' },
+  { id: 'glitch', name: 'Glitch', rarity: 'Legendary', color: 0x7ce0ff, shade: 0x36a3c8, weight: 3, likes: 'tech', haunt: 'left', blurb: 'Lives in the monitor. Sometimes forgets to stay there.' },
 ];
 
 export const RARITY_HEX: Record<Rarity, string> = {

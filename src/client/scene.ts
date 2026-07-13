@@ -1775,6 +1775,87 @@ export class DeskGame {
       const gem = this.mesh(new THREE.OctahedronGeometry(0.12), this.glow(0x9a86e0, 0.9), false);
       gem.position.set(0, 0.42, 0.34);
       g.add(gem);
+    } else if (id === 'smudge') {
+      // A worn-down eraser nub for a head, with a smeared trail behind it.
+      antennae.visible = false;
+      const nub = this.mesh(new THREE.BoxGeometry(0.42, 0.22, 0.3), this.matte(0xe8d8ee));
+      nub.position.set(0, 0.5, 0.02);
+      nub.rotation.z = 0.18;
+      g.add(nub);
+      for (const [sx, sr] of [[-0.34, 0.12], [-0.56, 0.08], [-0.74, 0.05]] as const) {
+        const smear = this.mesh(new THREE.SphereGeometry(sr, 8, 6), this.matte(shade), false);
+        smear.position.set(sx, -0.28, -0.2);
+        smear.scale.y = 0.4;
+        g.add(smear);
+      }
+    } else if (id === 'sprout') {
+      // Two real leaves off the crown instead of antennae.
+      antennae.visible = false;
+      for (const lx of [-1, 1]) {
+        const leaf = this.mesh(new THREE.SphereGeometry(0.2, 10, 8), this.matte(0x86bd72), false);
+        leaf.position.set(lx * 0.16, 0.56, -0.02);
+        leaf.scale.set(0.42, 1.15, 0.75);
+        leaf.rotation.z = lx * -0.55;
+        g.add(leaf);
+      }
+      const stalk = this.cyl(0.03, 0.04, 0.22, this.matte(0x6d9a5c), 6);
+      stalk.position.set(0, 0.44, 0);
+      g.add(stalk);
+    } else if (id === 'staplet') {
+      // A stapler's jaw: a hinged metal plate over the brow, plus staple teeth.
+      antennae.visible = false;
+      const jaw = this.mesh(new THREE.BoxGeometry(0.66, 0.1, 0.34), this.metal(0xd2d9e0));
+      jaw.position.set(0, 0.5, 0.06);
+      jaw.rotation.x = -0.22;
+      g.add(jaw);
+      for (const tx of [-0.18, 0, 0.18]) {
+        const tooth = this.mesh(new THREE.BoxGeometry(0.05, 0.12, 0.05), this.metal(0xeef2f6), false);
+        tooth.position.set(tx, 0.36, 0.2);
+        g.add(tooth);
+      }
+    } else if (id === 'lampmoth') {
+      // Broad dusty wings and feathered antennae — it belongs around the bulb.
+      for (const wx of [-1, 1]) {
+        const wing = this.mesh(new THREE.SphereGeometry(0.3, 10, 8), this.matte(0xdcc99a), false);
+        wing.position.set(wx * 0.46, 0.16, -0.16);
+        wing.scale.set(0.28, 0.95, 1.25);
+        wing.rotation.y = wx * 0.55;
+        g.add(wing);
+        const spot = this.mesh(new THREE.CircleGeometry(0.07, 10), this.matte(0x7a6a4a), false);
+        spot.position.set(wx * 0.58, 0.22, -0.02);
+        spot.rotation.y = wx * 0.55;
+        g.add(spot);
+      }
+    } else if (id === 'quill') {
+      // A single tall feather, and a bead of ink at the nib.
+      antennae.visible = false;
+      const shaft = this.cyl(0.02, 0.035, 0.72, this.matte(0xf0e4f4), 6);
+      shaft.position.set(0.06, 0.72, -0.04);
+      shaft.rotation.z = -0.3;
+      g.add(shaft);
+      for (let i = 0; i < 5; i++) {
+        const vane = this.mesh(new THREE.SphereGeometry(0.1, 8, 6), this.matte(color), false);
+        vane.position.set(0.2 + i * 0.05, 0.62 + i * 0.14, -0.04);
+        vane.scale.set(0.9, 0.42, 0.32);
+        vane.rotation.z = -0.5;
+        g.add(vane);
+      }
+      const ink = this.mesh(new THREE.SphereGeometry(0.07, 8, 8), this.glow(0xb87ad0, 0.7), false);
+      ink.position.set(-0.06, 0.38, 0.06);
+      g.add(ink);
+    } else if (id === 'glitch') {
+      // Torn out of the screen: offset scanline slabs that don't quite line up.
+      antennae.visible = false;
+      for (let i = 0; i < 5; i++) {
+        const bar = this.mesh(
+          new THREE.BoxGeometry(0.72, 0.07, 0.62),
+          this.glow(i % 2 === 0 ? 0x7ce0ff : 0xff5f8f, 0.75),
+          false
+        );
+        // Each slab is nudged sideways — the creature never fully resolves.
+        bar.position.set((i % 2 === 0 ? 1 : -1) * (0.06 + i * 0.03), 0.12 + i * 0.16, 0);
+        g.add(bar);
+      }
     }
   }
 

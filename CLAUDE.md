@@ -241,7 +241,7 @@ grabbed-object velocity feel; papers-scatter.
 
 ## Rarity trio (2026-07-11) — three critters/day
 The daily is now a **trio**: one **Common**, one **Rare**, one **Legendary**,
-picked per tier by `dailyTrio(day)` from a **9-species roster** (3 per tier;
+picked per tier by `dailyTrio(day)` from a **15-species roster** (5 per tier;
 rarities are `Common | Rare | Legendary`). The intro shows 3 cards (one per tier,
 rarity-colored via `RARITY_HEX`); tap one to hunt it; each is huntable once/day.
 **Streak** advances only on the **Common** catch (the accessible anchor); the
@@ -353,11 +353,21 @@ desk carries its own `text-shadow`.
   silently auto-restart after 1.5s, which read as a glitch. It now says what happened,
   shows the spent hearts, and offers Try again / Back to the desk. It renders
   `heartMax` (tracked from `setLives`) — **don't hardcode the heart count.**
-- **Deskling index** (`#dex`, opened from the intro): the collection screen. All 9
-  species grouped by tier; caught ones show a **CSS portrait** built from the species'
-  own `color`/`shade` (the same pair the 3D critter uses) plus name + blurb, unfound
-  ones stay `?` silhouettes — the gaps are the pull. It owns its own Back button and
-  re-shows the stored intro, so `showIntro`'s signature didn't have to widen.
+- **Deskling index** (`#dex`, opened from the intro): the collection screen, and the
+  clearest statement of the retention loop. All **15** species grouped by tier; caught
+  ones show a **CSS portrait** built from the species' own `color`/`shade` (the same
+  pair the 3D critter uses) plus name + blurb, unfound ones stay `?` silhouettes.
+  **Today's trio is badged "On the desk today"** — that badge is the whole argument: an
+  empty slot isn't a grind, it's "not on the desk today, but three others are right
+  now, and three different ones tomorrow." The footer says how many are still hiding
+  and that a new three surface tomorrow. It owns its own Back button and re-shows the
+  stored intro, so `showIntro`'s signature didn't have to widen.
+- **PRACTICE NEVER TOUCHES THE INDEX OR THE STREAK**, and never did — `game.ts` returns
+  before `submitSolve()` on the practice branch. The bug was that nothing SAID so, so a
+  practice catch that didn't move the Dex read as broken. The practice journal and the
+  Dex footer both state it now. **Don't "fix" this by writing practice catches to the
+  collection** — the index is a record of the shared daily hunt, and a reshuffleable
+  practice mode that filled it would collapse the whole daily loop into one sitting.
   **New screens must be added to the shared `#intro, #journal, #lose, #dex` flex rule**
   — a `.screen` is only `position:absolute; inset:0`, so one left out of that selector
   silently falls back to block layout and hugs the left edge.

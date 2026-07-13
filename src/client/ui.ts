@@ -78,21 +78,31 @@ function critterArt(s: Species): string {
 
 // The index. Caught species show their portrait and their blurb; the rest stay
 // silhouettes — the gaps are the point, they're what you come back for.
-function dexGrid(collection: string[]): string {
+//
+// The three species surfacing TODAY are badged. That's the whole retention argument
+// made visible: an empty slot isn't "grind until you get it", it's "that one isn't on
+// the desk today — but three of them are, right now, and three different ones will be
+// tomorrow." A player who opens this should be able to see, at a glance, both what
+// they can catch in the next five minutes and why they'd want to come back.
+function dexGrid(collection: string[], todayIds: string[]): string {
   return TIERS.map((tier) => {
     const pool = SPECIES.filter((s) => s.rarity === tier);
     const got = pool.filter((s) => collection.includes(s.id)).length;
     const cards = pool
       .map((s) => {
         const found = collection.includes(s.id);
+        const today = todayIds.includes(s.id);
+        const badge = today ? '<div class="dex-badge">On the desk today</div>' : '';
         if (!found) {
-          return `<div class="dex-card locked">
+          return `<div class="dex-card locked ${today ? 'today' : ''}">
+              ${badge}
               <div class="critter locked">?</div>
               <div class="dex-name">???</div>
-              <div class="dex-blurb">Not found yet.</div>
+              <div class="dex-blurb">${today ? 'Hiding on your desk right now.' : 'Not found yet.'}</div>
             </div>`;
         }
-        return `<div class="dex-card" style="--rc:${RARITY_HEX[s.rarity]}">
+        return `<div class="dex-card ${today ? 'today' : ''}" style="--rc:${RARITY_HEX[s.rarity]}">
+            ${badge}
             ${critterArt(s)}
             <div class="dex-name">${s.name}</div>
             <div class="dex-blurb">&ldquo;${s.blurb}&rdquo;</div>
@@ -138,6 +148,7 @@ export function createUI(): UI {
   const dex = el('dex');
   const dexBody = el('dex-body');
   const dexCount = el('dex-count');
+  const dexFoot = el('dex-foot');
   const dexBtn = el<HTMLButtonElement>('dex-btn');
   // The lose screen shows the full rack of hearts, all spent. Track the max the HUD
   // was last given rather than hardcoding it — START_LIVES has moved twice already.
@@ -150,12 +161,20 @@ export function createUI(): UI {
   // widening showIntro's signature: remember the last intro and re-show it on Back.
   let lastIntro: (() => void) | null = null;
   let currentCollection: string[] = [];
+  let currentTargets: string[] = [];
 
   dexBtn.onclick = () => {
     hide(intro);
     show(dex);
+    const left = SPECIES.length - currentCollection.length;
     dexCount.textContent = `${currentCollection.length} of ${SPECIES.length} desklings found`;
-    dexBody.innerHTML = dexGrid(currentCollection);
+    dexBody.innerHTML = dexGrid(currentCollection, currentTargets);
+    // The index is only ever filled by the DAILY trio, so the honest thing to tell a
+    // player staring at empty slots is when they can next act on them.
+    dexFoot.textContent =
+      left === 0
+        ? 'Every deskling on the desk, found. Nothing left hiding — but the trio still rotates each day.'
+        : `Only the daily trio can be added to the index — practice hunts don't count. ${left} still hiding; a new three surface tomorrow.`;
   };
   el<HTMLButtonElement>('dex-back').onclick = () => {
     hide(dex);
@@ -170,6 +189,7 @@ export function createUI(): UI {
       hide(dex);
       show(intro);
       currentCollection = state.collection;
+      currentTargets = state.targets.map((t) => t.speciesId);
       lastIntro = () => this.showIntro(state, onHunt, onPractice);
       const doneCount = state.targets.filter((t) => t.done).length;
       const allDone = doneCount === state.targets.length;
@@ -198,7 +218,10 @@ export function createUI(): UI {
         btn.onclick = () => onHunt(btn.dataset.id!);
       });
 
-      practiceBtn.textContent = allDone ? 'Practice hunt' : 'Practice hunt (random)';
+      // Named for what it does, and honest about what it doesn't: a practice hunt is a
+      // free reshuffle of the desk, but it never touches the index or the streak.
+      practiceBtn.textContent = 'Practice hunt';
+      practiceBtn.title = "A random deskling, for fun — doesn't count toward your index or streak.";
       practiceBtn.onclick = () => onPractice();
     },
     startHud() {
@@ -242,8 +265,11 @@ export function createUI(): UI {
         view.playedCount < 2
           ? `<div class="community">You're the first hunter on the desk today.</div>`
           : `<div class="community">Faster than <b>${view.beatPct}%</b> of today's ${view.playedCount} hunters · average ${fmt(view.avgMs)}</div>`;
+      // Practice catches have never been written to the index (game.ts returns before
+      // submitSolve) — the game just never said so, which reads as a bug when the Dex
+      // doesn't move. Say it plainly, on the screen where they'd expect the credit.
       const community = view.practice
-        ? ''
+        ? `<div class="community muted">Practice catch — only the daily trio is added to your index.</div>`
         : isCommon
           ? `<div class="streak-big">🔥 ${view.streak}-day streak</div>${rank}`
           : `<div class="community">A <b style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toLowerCase()}</b> catch — into the Dex it goes.</div>`;

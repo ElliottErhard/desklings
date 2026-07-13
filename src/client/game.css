@@ -327,11 +327,12 @@ button.ghost:hover {
 }
 
 .dex-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 7px;
-  padding: 14px 10px;
+  padding: 20px 10px 14px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-top: 3px solid var(--rc, #3a3346);
@@ -342,6 +343,48 @@ button.ghost:hover {
 .dex-card.locked {
   border-top-color: #3a3346;
   background: rgba(18, 15, 24, 0.55);
+}
+
+/* Surfacing today: catchable RIGHT NOW. This is the one thing on the index that is
+ * actionable in this session, so it's the only thing allowed to glow. */
+.dex-card.today {
+  border-color: rgba(255, 207, 107, 0.55);
+  background: rgba(38, 30, 26, 0.85);
+  box-shadow: 0 0 0 1px rgba(255, 207, 107, 0.25), 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.dex-badge {
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #ffcf6b;
+  color: #241f2e;
+  font-size: 0.6rem;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dex-card.today .dex-blurb {
+  color: #e0cfa8;
+}
+
+.dex-foot {
+  max-width: 560px;
+  margin-top: 4px;
+  font-size: 0.88rem;
+  color: #9b9082;
+  line-height: 1.45;
+}
+
+.community.muted {
+  color: #9b9082;
+  font-size: 0.88rem;
+  font-style: italic;
 }
 
 .dex-name {
