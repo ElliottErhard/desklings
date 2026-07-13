@@ -88,6 +88,19 @@ async function main(): Promise<void> {
   };
   const backToDesk = () => ui.showIntro(state, onHunt, beginPractice);
 
+  // Out of hearts. Retry re-rolls the same critter into a new hiding spot.
+  game.onLose = (sp) => {
+    ui.showLose(
+      sp,
+      () => {
+        ui.startHud();
+        game.start(sp);
+        maybeCoach();
+      },
+      backToDesk
+    );
+  };
+
   async function handleCaught(sp: Species, moves: number, ms: number): Promise<void> {
     if (practice) {
       ui.showJournal({ species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, beatPct: 0, avgMs: 0, playedCount: 0, best: null, newBest: false }, backToDesk);

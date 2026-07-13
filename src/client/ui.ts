@@ -55,6 +55,7 @@ export type UI = {
   setLives: (n: number, max: number) => void;
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
+  showLose: (species: Species, onRetry: () => void, onBack: () => void) => void;
   showCoach: () => void;
   hideCoach: () => void;
 };
@@ -82,6 +83,12 @@ export function createUI(): UI {
   const lives = el('lives');
   const status = el('status');
   const coach = el('coach');
+  const lose = el('lose');
+  const loseHearts = el('lose-hearts');
+  const loseBody = el('lose-body');
+  // The lose screen shows the full rack of hearts, all spent. Track the max the HUD
+  // was last given rather than hardcoding it — START_LIVES has moved twice already.
+  let heartMax = 3;
 
   const hide = (n: HTMLElement) => n.classList.add('hidden');
   const show = (n: HTMLElement) => n.classList.remove('hidden');
@@ -90,6 +97,7 @@ export function createUI(): UI {
     showIntro(state, onHunt, onPractice) {
       hide(hud);
       hide(journal);
+      hide(lose);
       show(intro);
       const doneCount = state.targets.filter((t) => t.done).length;
       const allDone = doneCount === state.targets.length;
@@ -124,6 +132,7 @@ export function createUI(): UI {
     startHud() {
       hide(intro);
       hide(journal);
+      hide(lose);
       show(hud);
       status.textContent = '';
       moves.textContent = 'Moves: 0';
@@ -136,6 +145,7 @@ export function createUI(): UI {
       timer.textContent = fmt(ms);
     },
     setLives(n, max) {
+      heartMax = max;
       let html = '';
       for (let i = 0; i < max; i++) html += `<span class="heart ${i < n ? '' : 'empty'}">♥</span>`;
       lives.innerHTML = html;
@@ -150,6 +160,7 @@ export function createUI(): UI {
     },
     showJournal(view, onAgain) {
       hide(hud);
+      hide(lose);
       const sp = view.species;
       const isCommon = sp.rarity === 'Common';
       // Only the Common hunt is ranked, and it is ranked on TIME — never on moves,
@@ -203,6 +214,19 @@ export function createUI(): UI {
           shareBtn.textContent = 'Copied!';
         };
       }
+    },
+    showLose(species, onRetry, onBack) {
+      hide(hud);
+      hide(intro);
+      hide(journal);
+      show(lose);
+      coach.classList.remove('on');
+      // Say what happened and why, in the game's own vocabulary — the player knocked
+      // things off the desk, and that's what ended the hunt. No apology, no mood.
+      loseHearts.innerHTML = '<span class="heart empty">♥</span>'.repeat(heartMax);
+      loseBody.innerHTML = `Too much went over the edge, and the <b>${species.name}</b> slipped away in the noise.`;
+      el<HTMLButtonElement>('lose-retry').onclick = () => onRetry();
+      el<HTMLButtonElement>('lose-back').onclick = () => onBack();
     },
     showCoach() {
       coach.classList.add('on');

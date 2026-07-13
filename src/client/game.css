@@ -37,9 +37,16 @@ body {
   display: none !important;
 }
 
-/* Intro & Journal: full, interactive screens. */
+/* Intro, Lose & Journal: full, interactive screens.
+ *
+ * These do NOT paint over the desk. The desk lit by one lamp is the whole game,
+ * and the old flat scrim hid it behind a menu. Instead: a vignette that crushes
+ * the EDGES and leaves the lamp-lit middle showing through, so the menu reads as
+ * something sitting in the pool of light rather than a page on top of it.
+ * Everything that has to stay legible over the desk carries its own shadow. */
 #intro,
-#journal {
+#journal,
+#lose {
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -47,32 +54,65 @@ body {
   justify-content: center;
   text-align: center;
   gap: 12px;
-  background: radial-gradient(circle at 50% 34%, rgba(58, 47, 69, 0.85) 0%, rgba(26, 22, 34, 0.94) 70%);
   padding: 24px;
+  background:
+    radial-gradient(130% 90% at 50% 44%, rgba(20, 17, 27, 0.22) 0%, rgba(20, 17, 27, 0.74) 52%, rgba(16, 13, 22, 0.96) 100%);
 }
 
+/* The journal and the lose screen are READOUTS, not stages: they carry real body copy
+ * that has to survive being read over a cluttered desk. They take a heavier veil. The
+ * intro can stay sheer because it's mostly big type and cards, which carry their own
+ * backgrounds. */
+#journal,
+#lose {
+  background:
+    radial-gradient(130% 90% at 50% 44%, rgba(20, 17, 27, 0.7) 0%, rgba(18, 15, 24, 0.9) 55%, rgba(16, 13, 22, 0.97) 100%);
+}
+
+/* Tracked small caps: the label a field notebook would use. */
+.eyebrow {
+  font-size: 0.7rem;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  font-weight: bold;
+  color: #c9a15f;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+/* Lit by the lamp, not printed on the page. */
 .logo,
+.lose-title,
 #journal h1 {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 3rem;
+  font-size: clamp(2.4rem, 7vw, 4rem);
   font-weight: bold;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
+  color: #fbf3df;
+  text-shadow:
+    0 0 30px rgba(255, 188, 92, 0.42),
+    0 0 78px rgba(255, 168, 58, 0.22),
+    0 3px 16px rgba(0, 0, 0, 0.85);
 }
 
 .sub {
-  color: #b9ad97;
+  color: #cdc0a8;
   font-size: 1.1rem;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
 }
 
 .streak {
   color: #ffcf6b;
   font-size: 0.95rem;
   min-height: 1.2em;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
 }
 
 .foot {
-  color: #b9ad97;
+  color: #9b9082;
   font-size: 0.85rem;
   margin-top: 4px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
 }
 
 /* Intro target cards — one per rarity tier. */
@@ -85,31 +125,43 @@ body {
   margin: 6px 0;
 }
 
+/* One card per rarity. The rarity is a RAIL down the left edge, not a full outline:
+ * the tier is a property of the card, and a rail says that without turning three
+ * cards into three boxes. */
 .card {
-  width: 200px;
-  min-height: 128px;
+  position: relative;
+  width: 208px;
+  min-height: 132px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  justify-content: flex-start;
   gap: 8px;
-  padding: 16px 14px;
-  border-radius: 16px;
-  border: 2px solid var(--rc, #4a4358);
-  background: rgba(26, 22, 34, 0.72);
+  padding: 14px 14px 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-left: 3px solid var(--rc, #4a4358);
+  border-radius: 4px 12px 12px 4px;
+  background: rgba(20, 17, 27, 0.82);
   color: #f3ecd8;
   font-family: inherit;
-  text-align: center;
-  transition: transform 0.14s ease, background 0.2s ease;
+  text-align: left;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
 button.card {
   cursor: pointer;
 }
 
-button.card:hover {
-  transform: translateY(-3px) scale(1.02);
-  background: rgba(46, 40, 58, 0.9);
+button.card:hover,
+button.card:focus-visible {
+  transform: translateY(-4px);
+  background: rgba(34, 29, 45, 0.92);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--rc, #4a4358);
+}
+
+.card-cta {
+  margin-top: auto;
 }
 
 .card.done {
@@ -172,6 +224,44 @@ button.ghost {
 
 button.ghost:hover {
   background: rgba(255, 255, 255, 0.06);
+}
+
+/* Lose screen. It states what happened and what to do — it does not apologise and
+ * it is not coy about the cause: you knocked things off the desk. The spent hearts
+ * are the evidence, so they're the biggest thing on it after the headline. */
+.lose-hearts {
+  font-size: 2rem;
+  letter-spacing: 8px;
+  margin: 2px 0 2px 8px; /* offset the trailing letter-spacing so it reads centred */
+  color: #4a4358;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+}
+
+.lose-body {
+  max-width: 420px;
+  font-size: 1.05rem;
+  color: #cdc0a8;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+.lose-body b {
+  color: #f3ecd8;
+}
+
+.lose-hint {
+  max-width: 420px;
+  font-size: 0.88rem;
+  font-style: italic;
+  color: #9b9082;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 10px;
 }
 
 /* HUD: taps fall through to the 3D desk. */
@@ -385,6 +475,29 @@ button.ghost:hover {
 #mute-btn:hover {
   background: rgba(46, 40, 58, 0.85);
   transform: none;
+}
+
+/* Quality floor: keyboard users can see where they are, and nothing lurches for
+ * anyone who asked the OS for less motion. */
+:focus-visible {
+  outline: 2px solid #ffcf6b;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  button.card:hover,
+  button.card:focus-visible,
+  button:hover {
+    transform: none;
+  }
 }
 
 /* Small screens: keep the HUD readable and out of the way. */

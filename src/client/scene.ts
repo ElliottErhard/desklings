@@ -69,6 +69,39 @@ function dominantColor(group: THREE.Group): number {
 // without punishing you for using the physics the game is built around.
 const START_LIVES = 3;
 const DESK_TOP = 0.25;
+// The desk mat is a real static collider, not just paint on the desk — without one,
+// a dragged sheet of paper slid straight through it. Props whose centre sits over
+// the mat therefore spawn on TOP of it (see onMat), or they'd start 0.06 inside it
+// and get shoved out on physics step 1.
+const MAT_H = 0.06;
+const MAT_TOP = DESK_TOP + MAT_H;
+const MAT_CX = 0.1;
+const MAT_CZ = 1.35;
+const MAT_HX = 3.1;
+const MAT_HZ = 1.4;
+// Does this prop's FOOTPRINT touch the mat — not just its centre?
+//
+// Testing the centre is not enough and the difference is violent. The sheet pile is
+// 1.9 deep (hz 0.95) and sits just off the mat's front edge: its centre is clear of
+// the mat, but its body overlaps it. Spawned at DESK_TOP it starts 0.06 INSIDE the
+// mat, and the solver ejects it hard enough to scatter the entire desk — props four
+// units away were still drifting metres from home after three seconds.
+//
+// So anything that touches the mat at all is raised onto it. A prop that only grazes
+// the edge simply falls the 0.06 back onto the desk and settles.
+function touchesMat(x: number, z: number, hx: number, hz: number): boolean {
+  return Math.abs(x - MAT_CX) < MAT_HX + hx && Math.abs(z - MAT_CZ) < MAT_HZ + hz;
+}
+
+// Collision groups. The edge lips keep ordinary rummaging on the desk, but they must
+// NOT fence in the thing in your hand — you're allowed to carry a prop over the edge
+// and drop it (that's the choice that costs a life). So a HELD prop stops colliding
+// with the lips (mask drops G_LIP) and gets them back on release. Props still can't
+// be *shoved* through a lip by their neighbours, which is what the lips are for.
+const G_PROP = 1;
+const G_LIP = 2;
+const MASK_FREE = G_PROP; // held: ignores the lips
+const MASK_PENNED = G_PROP | G_LIP; // at rest: the lips contain it
 // How far the critter's colour blends toward whatever it's hiding on. Partial on
 // purpose: a full match is invisible, not camouflaged. If hunts start feeling
 // unfair, turn THIS down first — it's the cheapest difficulty dial.
@@ -84,6 +117,15 @@ const CLIMB_SPEED = 6;
 // descent rams the prop through whatever is beneath it (the solver can't push back
 // against a velocity that's overwritten every frame). Gentle, and contacts resolve.
 const DROP_SPEED = 2;
+// The highest surface a held prop may be carried onto. Sits just above the tallest
+// clutter you can legitimately set something down on (the book stack tops out ~1.07,
+// the bottle ~1.15) and below the monitor.
+//
+// Without it, the monitor is a ladder: its housing collider's top face is at y≈4.15
+// and its neck's at 1.85, so dragging anything into the screen made it ride up the
+// stand instead of bumping into it. The monitor is scenery you collide with, not
+// furniture you stack on.
+const MAX_CARRY_Y = DESK_TOP + 1.05;
 // A held prop hovers this far above whatever it's resting on — you PICK IT UP, you
 // don't scrape it along. Without the lift, a book dragged off the top of a pile
 // stays in contact with the book beneath and friction drags the whole stack with it
@@ -206,6 +248,7 @@ export class DeskGame {
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
+  onLose: (sp: Species) => void = () => {};
   onLives: (n: number, max: number) => void = () => {};
   onStatus: (msg: string) => void = () => {};
   onCaught: (species: Species, moves: number, ms: number) => void = () => {};
@@ -262,6 +305,7 @@ export class DeskGame {
       const b = new CANNON.Body({ type: CANNON.Body.STATIC });
       b.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
       b.position.set(x, DESK_TOP + hy, z);
+      b.collisionFilterGroup = G_LIP; // a held prop filters these out — see MASK_FREE
       this.world.addBody(b);
     };
     wall(0.2, 0.5, 3.8, -7.9, 0); // left lip
@@ -494,31 +538,42 @@ export class DeskGame {
     const x = c.getContext('2d')!;
     const W = c.width;
     const H = c.height;
-    x.fillStyle = '#f2dd7e';
+    x.fillStyle = '#f7e589';
     x.fillRect(0, 0, W, H);
-    x.fillStyle = '#e5c95f';
+    x.fillStyle = '#e2c552';
     x.beginPath();
-    x.moveTo(W, H - 44);
+    x.moveTo(W, H - 80);
     x.lineTo(W, H);
-    x.lineTo(W - 44, H);
+    x.lineTo(W - 80, H);
     x.fill();
-    x.fillStyle = '#4a3f22';
-    x.font = 'italic 23px Georgia, serif';
+
+    // This note is the ONLY place the player is told anything, and it's read at a
+    // distance, off an angled 3D surface, under warm light. So it's set BOLD,
+    // upright and near-black on the paper. It used to be 23px italic Georgia in a
+    // muted brown — pretty, and effectively unreadable in the actual scene.
+    x.fillStyle = '#2b2410';
+    x.font = 'bold 40px Georgia, serif';
     x.textAlign = 'center';
-    const words = clue.split(' ');
+    x.textBaseline = 'middle';
+
+    // Wrap first, then centre the block vertically — a fixed start line left short
+    // clues floating at the top of the note.
+    const LH = 50;
+    const lines: string[] = [];
     let line = '';
-    let ly = 46;
-    for (const word of words) {
+    for (const word of clue.split(' ')) {
       const test = line ? `${line} ${word}` : word;
-      if (x.measureText(test).width > W - 28 && line) {
-        x.fillText(line, W / 2, ly);
-        ly += 30;
+      if (x.measureText(test).width > W - 56 && line) {
+        lines.push(line);
         line = word;
       } else {
         line = test;
       }
     }
-    if (line) x.fillText(line, W / 2, ly);
+    if (line) lines.push(line);
+
+    const y0 = H / 2 - ((lines.length - 1) * LH) / 2;
+    lines.forEach((l, i) => x.fillText(l, W / 2, y0 + i * LH));
     this.stickyTex.needsUpdate = true;
   }
 
@@ -635,6 +690,8 @@ export class DeskGame {
     }
     body.position.set(x, baseY + hy, z);
     body.quaternion.setFromEuler(0, group.rotation.y, 0);
+    body.collisionFilterGroup = G_PROP;
+    body.collisionFilterMask = MASK_PENNED;
     body.addEventListener('collide', (e: { contact: CANNON.ContactEquation }) => {
       const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
       if (v <= 1.6) return;
@@ -663,10 +720,16 @@ export class DeskGame {
     edge.position.y = -0.22;
     edge.castShadow = false;
     this.scene.add(edge);
-    const mat = this.rbox(6.2, 0.06, 2.8, this.matte(PAL.deskMat), 0.08);
-    mat.position.set(0.1, 0.27, 1.35);
+    // The mat is a SOLID: a static body, not just a decal. Paper used to slide
+    // through it. Its top is MAT_TOP, and anything standing on it spawns there.
+    const mat = this.rbox(MAT_HX * 2, MAT_H, MAT_HZ * 2, this.matte(PAL.deskMat), 0.08);
+    mat.position.set(MAT_CX, DESK_TOP + MAT_H / 2, MAT_CZ);
     mat.castShadow = false;
     this.scene.add(mat);
+    const matBody = new CANNON.Body({ type: CANNON.Body.STATIC });
+    matBody.addShape(new CANNON.Box(new CANNON.Vec3(MAT_HX, MAT_H / 2, MAT_HZ)));
+    matBody.position.set(MAT_CX, DESK_TOP + MAT_H / 2, MAT_CZ);
+    this.world.addBody(matBody);
     const cabinet = this.rbox(5, 3.4, 5, this.wood(PAL.cabinet), 0.08);
     cabinet.position.set(0, -1.95, 0);
     this.scene.add(cabinet);
@@ -678,10 +741,20 @@ export class DeskGame {
     }
     this.buildPedestal();
 
-    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y = DESK_TOP): Prop => {
-      g.position.set(x, y, z);
+    // A prop standing on the mat rests on MAT_TOP, not the desk — the mat is a real
+    // collider now, so spawning it at DESK_TOP would bury it 0.06 inside the mat and
+    // the solver would fire it out on step 1. Callers that pass an explicit y (the
+    // book stack, the sheet pile) still win.
+    const place = (g: THREE.Group, x: number, z: number, cat: Category, canHide: boolean, ry = 0, y?: number): Prop => {
+      const phys: PhysSpec = g.userData.phys;
+      // An explicit y (the book stack, the sheet pile) is written relative to the
+      // DESK, so it has to be lifted by the mat's thickness too — otherwise the
+      // bottom sheet of the pile spawns inside the mat, which is the whole bug.
+      const lift = touchesMat(x, z, phys.hx, phys.hz) ? MAT_TOP - DESK_TOP : 0;
+      const baseY = (y ?? DESK_TOP) + lift;
+      g.position.set(x, baseY, z);
       g.rotation.y = ry;
-      return this.register(g, 'clutter', cat, canHide, y);
+      return this.register(g, 'clutter', cat, canHide, baseY);
     };
     // A CLUTTERED desk: ~38 separately-simulated props. The clue names a REGION
     // (left / middle / right — see regionOf), so the player rummages a whole
@@ -713,7 +786,11 @@ export class DeskGame {
     }
     place(this.buildStickyPad(), -1.4, 0.2, 'paper', false, 0.2);
     place(this.buildUsb(), -0.3, 0.1, 'tech', false, 0.5);
-    place(this.buildJar(0x7e9c86), 1.9, -2.6, 'green', true);
+    // Pushed back off the monitor: this jar is 0.92 tall and the screen housing's
+    // collider starts at y=1.05, so at z=-2.6 its top corner sat *inside* the screen.
+    // It always clipped visually; giving the housing a collider just made the desk
+    // shove it out on step 1.
+    place(this.buildJar(0x7e9c86), 1.9, -2.9, 'green', true);
     // Front row, nearest the player — the characterful junk.
     place(this.buildDuck(), -1.2, 2.6, 'dark', true, 0.5);
     place(this.buildRubik(), 1.2, 2.6, 'tech', true, 0.35);
@@ -814,24 +891,43 @@ export class DeskGame {
     // Clue sticky note: its own mesh in front of the screen with fixed emissive,
     // so the tap-flare never washes it out.
     this.stickyCanvas = document.createElement('canvas');
-    this.stickyCanvas.width = 220;
-    this.stickyCanvas.height = 200;
+    this.stickyCanvas.width = 440; // 2x: the clue is read at distance, so it needs the pixels
+    this.stickyCanvas.height = 400;
     this.stickyTex = new THREE.CanvasTexture(this.stickyCanvas);
     this.stickyTex.colorSpace = THREE.SRGBColorSpace;
     this.drawSticky('Something rustled in here…');
-    const sticky = this.mesh(new THREE.PlaneGeometry(1.16, 1.05), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: this.stickyTex, emissiveIntensity: 0.85, roughness: 0.6 }), false);
+    const sticky = this.mesh(new THREE.PlaneGeometry(1.32, 1.2), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: this.stickyTex, emissiveIntensity: 1.0, roughness: 0.6 }), false);
     sticky.position.set(1.49, 3.06, 0.19);
     sticky.rotation.z = 0.05;
     g.add(sticky);
     const led = this.mesh(new THREE.CircleGeometry(0.035, 10), this.glow(0x7fd0a0, 1.4), false);
     led.position.set(2.35, 0.95, 0.17);
     g.add(led);
-    // Collider = the stand/base footprint only (narrow), so the wide screen
-    // housing doesn't overlap neighbours and explode on the first physics step.
+    // THREE colliders, not one box: base + neck + the full screen housing. The
+    // housing used to have no collider at all (the body was just the stand's narrow
+    // footprint), so props sailed straight through the screen.
+    //
+    // The reason it was narrow is still real — a 5.4-wide box at desk level WOULD
+    // overlap its neighbours' footprints at rest and get fired out on physics step 1
+    // — but that's solved by height, not width: the housing collider only exists from
+    // y≈1.05 upward, and nothing standing near the monitor is remotely that tall.
+    //
+    // hx/hy/hz stay the BASE footprint on purpose. They're the bookkeeping extents
+    // (support raycasts, stacking, off-desk tests), and the screen is an overhang,
+    // not a footprint — claiming 2.7 there would make the monitor "cover" half the
+    // desk for stacking purposes.
+    //
     // Deliberately the heaviest thing on the desk by a wide margin. Now that the
     // held prop is dynamic, these masses are what stop a sheet of paper (0.35) from
     // shoving the monitor around — mass ratio IS the feel.
-    g.userData.phys = { hx: 1.2, hy: 1.9, hz: 0.6, mass: 150 };
+    g.userData.phys = {
+      hx: 1.2, hy: 1.9, hz: 0.6, mass: 150,
+      cols: [
+        { t: 'box', hx: 1.2, hy: 0.07, hz: 0.6, y: 0.07 }, // base
+        { t: 'box', hx: 0.2, hy: 0.75, hz: 0.15, y: 0.85 }, // neck
+        { t: 'box', hx: 2.7, hy: 1.55, hz: 0.15, y: 2.35 }, // screen housing
+      ],
+    };
     return g;
   }
 
@@ -1044,45 +1140,64 @@ export class DeskGame {
 
   // A banana. Absurd on a desk, which is exactly why it's there.
   //
-  // ONE smooth swept arc (a partial torus), not a chain of spheres: overlapping
-  // spheres leave visible ribbing along the back and the thing reads as a grub.
-  // Built in a plane and then laid flat, so the stem and tip can be positioned in
-  // easy 2D coordinates on the arc's endpoints.
-  //
   // NB it lies along its local Z, so it's placed with ry ~ PI/2 to run across the
   // desk — the collider rotates with the group, so hx/hz stay in the LOCAL frame.
+  //
+  // A banana's silhouette IS its taper — fat in the middle, pinched to a stem at one
+  // end and a dried nub at the other. The old one was a constant-radius partial
+  // torus, i.e. a bent sausage of uniform thickness, which is why it never read as
+  // fruit. So: sweep a tube along the arc, then squeeze every ring by r(t).
   private buildBanana(): THREE.Group {
     const g = new THREE.Group();
-    const R = 0.62;
-    const TUBE = 0.115;
-    const ARC = 1.75;
-    const peel = this.matte(0xf2c94c);
+    const RMAX = 0.115;
+    const XEND = 0.24 * (1 - 1 / 3); // where the arc's two ends sit in x
 
-    const inner = new THREE.Group();
-    inner.rotation.z = -ARC / 2; // centre the arc about +X
-    const body = this.mesh(new THREE.TorusGeometry(R, TUBE, 10, 24, ARC), peel);
-    inner.add(body);
-    // Endpoints of the arc's centreline, in the same 2D plane.
-    const ends: [number, number][] = [[R, 0], [R * Math.cos(ARC), R * Math.sin(ARC)]];
-    const stem = this.cyl(0.032, 0.05, 0.16, this.matte(0x6b5a2f), 8);
-    stem.position.set(ends[0]![0] + 0.04, ends[0]![1] - 0.06, 0);
-    stem.rotation.z = 1.2;
-    inner.add(stem);
-    const tip = this.mesh(new THREE.SphereGeometry(0.05, 8, 8), this.matte(0x5c4a28), false);
-    tip.position.set(ends[1]![0], ends[1]![1], 0);
-    inner.add(tip);
+    // Centreline: a shallow C lying on the desk, long axis along z.
+    const pts: THREE.Vector3[] = [];
+    const N = 14;
+    for (let k = 0; k <= N; k++) {
+      const t = -1 + (2 * k) / N;
+      pts.push(new THREE.Vector3(0.24 * (t * t - 1 / 3), RMAX, 0.55 * t));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
 
-    const flat = new THREE.Group();
-    flat.rotation.x = -Math.PI / 2;                       // lay the plane down onto the desk
-    flat.position.set(-R * (1 + Math.cos(ARC / 2)) / 2, TUBE, 0); // centre + rest on the surface
-    flat.add(inner);
-    g.add(flat);
+    const TUB = 40;
+    const RAD = 10;
+    const geo = new THREE.TubeGeometry(curve, TUB, 1, RAD, false);
+    const pos = geo.attributes.position!;
+    const centre = new THREE.Vector3();
+    const v = new THREE.Vector3();
+    // TubeGeometry lays vertices out as (TUB+1) rings of (RAD+1) verts, each ring
+    // sampled at getPointAt(i/TUB) — so scaling ring i about that same point is an
+    // exact taper, no rebuild needed.
+    for (let i = 0; i <= TUB; i++) {
+      const t = i / TUB;
+      const s = t * 2 - 1; // -1..1 along the fruit
+      const r = 0.045 + 0.07 * Math.pow(Math.cos((s * Math.PI) / 2), 0.55);
+      curve.getPointAt(t, centre);
+      for (let j = 0; j <= RAD; j++) {
+        const idx = i * (RAD + 1) + j;
+        v.fromBufferAttribute(pos, idx).sub(centre).multiplyScalar(r).add(centre);
+        pos.setXYZ(idx, v.x, v.y, v.z);
+      }
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    g.add(this.mesh(geo, this.matte(0xe6c247)));
 
-    const half = R * Math.sin(ARC / 2) + TUBE;            // half-length along local Z
-    // Deliberately a BOX collider, not the sphere-chain the shape suggests: a chain
-    // of spheres rolls forever (it never came to rest and never slept — it just
-    // crept across the desk). A banana shouldn't behave like a marble.
-    g.userData.phys = { hx: 0.2, hy: TUBE, hz: half, mass: 0.3 };
+    const stem = this.cyl(0.028, 0.042, 0.15, this.matte(0x7a6a33), 8);
+    stem.position.set(XEND, RMAX + 0.015, -0.62);
+    stem.rotation.x = 0.55;
+    g.add(stem);
+    const tip = this.mesh(new THREE.SphereGeometry(0.04, 8, 6), this.matte(0x5c4a28), false);
+    tip.position.set(XEND, RMAX, 0.565);
+    g.add(tip);
+
+    // Box collider at the OLD extents, so the layout's no-overlap guarantee still
+    // holds. Deliberately NOT the sphere-chain the shape invites: a chain of spheres
+    // rolls forever — it never slept, it just crept across the desk. A banana should
+    // not behave like a marble.
+    g.userData.phys = { hx: 0.2, hy: RMAX, hz: 0.6, mass: 0.3 };
     return g;
   }
 
@@ -1685,6 +1800,7 @@ export class DeskGame {
     // homeRotY, NOT the tumbled group.rotation).
     for (const p of this.props) {
       p.fallen = false;
+      p.body.collisionFilterMask = MASK_PENNED; // in case a hunt reset mid-drag
       p.body.type = CANNON.Body.DYNAMIC;
       p.body.wakeUp();
       p.body.velocity.setZero();
@@ -1822,6 +1938,11 @@ export class DeskGame {
     prop.body.wakeUp();
     prop.body.velocity.setZero();
     prop.body.angularVelocity.setZero();
+    // Let the thing in your hand cross the edge lips. They exist to stop ordinary
+    // rummaging from sweeping props off the desk, but they shouldn't stop you from
+    // deliberately carrying one over the side — that choice is the one that costs a
+    // life, and being fenced in made the desk edge feel like an invisible wall.
+    prop.body.collisionFilterMask = MASK_FREE;
     // Whatever is stacked on this prop must not be mistaken for the surface it
     // rests on, or it climbs its own passengers (see supportHeight/stackedOn).
     this.carried = this.stackedOn(prop);
@@ -1976,7 +2097,13 @@ export class DeskGame {
       // itself, which would mask whatever it's being carried over.
       this.world.raycastAll(from, to, { skipBackfaces: true }, (res: CANNON.RaycastResult) => {
         if (!res.body || res.body === prop.body || this.carried.has(res.body)) return;
-        if (res.hitPointWorld.y > best) best = res.hitPointWorld.y;
+        // Anything above MAX_CARRY_Y is scenery you can bump into, not a shelf you can
+        // climb — chiefly the monitor's screen housing, which a held prop would
+        // otherwise ride all the way up. Ignoring it here lets the prop keep its
+        // desk-level support and simply collide with the screen instead.
+        const y = res.hitPointWorld.y;
+        if (y > MAX_CARRY_Y) return;
+        if (y > best) best = y;
       });
     }
     return best;
@@ -2050,6 +2177,10 @@ export class DeskGame {
       // fake. A toppled prop now stays toppled for the rest of the hunt.
       prop.body.type = CANNON.Body.DYNAMIC;
       prop.body.wakeUp();
+      // The lips contain it again the moment it leaves your hand. If you let go
+      // out past the edge, there's now nothing holding it up — it falls, which is
+      // the point.
+      prop.body.collisionFilterMask = MASK_PENNED;
       if (this.dragging) {
         sfx.drop();
       } else if (prop.interact) {
@@ -2100,8 +2231,10 @@ export class DeskGame {
     if (this.lives <= 0) {
       this.state = 'idle';
       sfx.fail();
-      this.onStatus('It slipped away! Resetting…');
-      window.setTimeout(() => this.start(this.species), 1500);
+      this.onStatus('');
+      // Hand the loss to the UI instead of silently restarting after 1.5s. A hunt
+      // ending with no screen just looked like the game had glitched.
+      this.onLose(this.species);
     } else {
       sfx.lose();
       this.onStatus('Careful — keep it on the desk!');

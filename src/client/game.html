@@ -12,12 +12,25 @@
 
     <div id="ui">
       <section id="intro" class="screen">
+        <p class="eyebrow">Tonight's hunt</p>
         <h1 class="logo">Desklings</h1>
         <p class="sub" id="intro-sub">Three desklings are hiding today.</p>
         <div class="streak" id="intro-streak"></div>
         <div id="intro-targets"></div>
         <button id="practice-btn" class="ghost">Practice hunt (random)</button>
-        <p class="foot" id="intro-foot">A new trio burrows in every day.</p>
+        <p class="foot" id="intro-foot">Pick a clue, then dig through the desk to find it.</p>
+      </section>
+
+      <section id="lose" class="screen hidden">
+        <p class="eyebrow">Hunt over</p>
+        <h1 class="lose-title">The desk is a wreck</h1>
+        <div class="lose-hearts" id="lose-hearts"></div>
+        <p class="lose-body" id="lose-body"></p>
+        <p class="lose-hint">The hiding spot is rolled fresh every hunt — it won't be where it was.</p>
+        <div class="row">
+          <button id="lose-retry">Try again</button>
+          <button id="lose-back" class="ghost">Back to the desk</button>
+        </div>
       </section>
 
       <section id="hud" class="screen hud hidden">

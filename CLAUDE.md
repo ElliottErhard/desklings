@@ -198,8 +198,39 @@ shoved, and can be knocked/dragged off the desk. Design:
   `group.rotation.y`.
 - Critter is **NOT** a physics body — still a non-physics occluder that stays put;
   rummaging the physics props exposes it, then click to catch (raycast).
-- **Monitor collider is narrowed** to its base footprint (`hx:1.2`) so the wide screen
-  housing doesn't overlap neighbours and explode on step 1. Watch this for any big prop.
+- **Monitor = a COMPOUND collider** (base + neck + screen housing), 2026-07-12. It used
+  to be just the stand's narrow box, so props sailed straight through the screen. The
+  old reason for the narrow box is still real — a 5.4-wide box at desk level overlaps
+  its neighbours' footprints and explodes on step 1 — but that's solved by HEIGHT, not
+  width: the housing collider only exists above y≈1.05. Two consequences, both of which
+  bit once already:
+  - `hx/hy/hz` stay the BASE footprint. They're the bookkeeping extents (support
+    raycasts, stacking, off-desk tests) and the screen is an OVERHANG, not a footprint.
+  - **`MAX_CARRY_Y` exists because of this.** `supportHeight()` raycasts the physics
+    world, so the housing's top face (y≈4.15) and the neck's (1.85) instantly became
+    "surfaces" — drag anything into the screen and it climbed the monitor like a ladder
+    (verified: a bottle rode to y=2.36 and was still rising). Hits above `MAX_CARRY_Y`
+    (`DESK_TOP + 1.05`, just over the book stack and the bottle) are now ignored, so the
+    monitor is scenery you collide with, not furniture you stack on.
+  A jar at (1.9, −2.6) was 0.92 tall and its top corner sat *inside* the housing volume;
+  it always clipped visually, and the new collider shoved it out on step 1. Moved to
+  z=−2.9. **Audit tall props against the housing box if you move anything back there.**
+- **The desk mat is a REAL static collider** (`MAT_TOP`), not paint on the desk — paper
+  slid straight through it before. Props on it spawn on top of it, and `touchesMat()`
+  tests the prop's **FOOTPRINT, not its centre**: the sheet pile's centre is off the mat
+  but its body overlaps the edge, so a centre test spawned it 0.06 INSIDE the mat and the
+  solver ejected it hard enough to scatter the whole desk (props four units away were
+  still drifting metres from home after 3s). An explicit `y` passed to `place()` is
+  written relative to the DESK, so it gets lifted by the mat's height too.
+- **Held props ignore the edge lips** (`MASK_FREE` / `MASK_PENNED`, collision groups).
+  The lips stop ordinary rummaging from sweeping things off the desk, but they must not
+  fence in the thing in your HAND — being unable to carry a prop over the side made the
+  desk edge feel like an invisible wall. Carrying one out and letting go still drops it
+  (and costs a life); the mask is restored on release and on `start()`.
+- **Verifying the layout: settle the desk and measure.** Start a hunt, wait ~3s with no
+  input, and check every prop's drift from its spawn. A healthy desk settles to
+  **maxDrift ≈ 0.03 and zero moving bodies**. Anything above ~0.3 means something is
+  interpenetrating at rest, and it cascades — don't eyeball it.
 - **Removed the openable drawers** (don't fit rigid-body physics); cabinet is now a
   plain box. **Papers = one physics body** for now (individual-sheet scatter = a TODO).
 - `update()` does `world.step(1/60, dt, 3)` then syncs each group pos/quat from its body.
@@ -306,6 +337,26 @@ before any `devvit upload`:
   geometry and textures are authored in code.**
 - **README is the judges' first read.** It was still the Phaser starter's README
   (wrong engine, wrong project, thanking the Phaser team). Rewritten.
+
+## Screens (2026-07-12)
+Intro / HUD / Journal / **Lose**. The screens **do not paint over the desk** — a
+lamp-lit desk at night is the whole game, and the old flat scrim hid it behind a menu.
+They use a vignette that crushes the EDGES and leaves the lit middle showing through,
+so the UI sits in the lamp's pool of light. Anything that must stay legible over the
+desk carries its own `text-shadow`.
+- **Intro stays sheer** (mostly big type + cards, which carry their own backgrounds).
+  **Journal and Lose take a heavier veil** — they're readouts with real body copy that
+  has to survive being read over clutter. That split is deliberate; don't unify them.
+- **Rarity is a RAIL down the card's left edge**, not a full outline — the tier is a
+  property of the card, and three full outlines just read as three boxes.
+- **Lose screen** (`#lose`, `game.onLose` → `ui.showLose`): out of hearts used to
+  silently auto-restart after 1.5s, which read as a glitch. It now says what happened,
+  shows the spent hearts, and offers Try again / Back to the desk. It renders
+  `heartMax` (tracked from `setLives`) — **don't hardcode the heart count.**
+- The **clue lives only on the monitor's sticky note**, and the note is set BOLD,
+  upright, near-black on a 440x400 canvas. It's read at distance off an angled 3D
+  surface under warm light; the old 23px italic Georgia in muted brown was pretty and
+  effectively unreadable.
 
 ## Layout (Devvit Web template conventions — see AGENTS.md)
 - `src/client/` — three.js webview (Vite). Entrypoints per `devvit.json`:
