@@ -11,7 +11,7 @@ score and the daily leaderboard (ranked on `score: payload.moves`) told the play
 to touch the desk as LITTLE as possible, i.e. not to use the physics the game is
 built on. The rework:
 
-- **~39 props with real stacks.** Books and loose sheets are individual bodies you
+- **36 props with real stacks.** Books and loose sheets are individual bodies you
   excavate a layer at a time (they used to be one welded blob each).
 - **Clues name a REGION** (`left`/`middle`/`right`, `regionOf(x)`), not a category.
   Categories are now flavour only. Spoiler-proof as before: the region is a fixed
@@ -43,8 +43,15 @@ built on. The rework:
   and the **offline localStorage fallback always takes that branch** (`SOLO` in net.ts), because
   a local preview has no field. Don't re-fake a percentile there; the old fallback derived one
   from moves.
-- **Lives 3 → 5** (`START_LIVES`): a crowded desk sheds props off the edge far more
-  often. The HUD renders `max` hearts — don't hardcode it again.
+- **Lives = 3** (`START_LIVES`). Briefly 5 (a crowded desk sheds props off the edge
+  more often), set back to 3 by the user 2026-07-12. The HUD renders `max` hearts —
+  don't hardcode it again. If playtesting shows the desk is shedding props faster
+  than a player can reasonably avoid, the fix is drop-off sensitivity / the edge
+  lips, NOT quietly handing back hearts.
+- **The clue is diegetic — it lives ONLY on the monitor's sticky note**
+  (`drawSticky`, fed by `clueFor(species)` in `start()`). There is no `#clue` HUD
+  element any more; it printed the same sentence twice. `startHud()` takes no
+  argument. The HUD is moves + timer + hearts, nothing else.
 
 **Editing the layout — two hard rules.** (1) Keep the x-spread tight; and note the
 limit TIGHTENS as z grows, because front-of-desk props project widest in portrait
@@ -156,7 +163,7 @@ distance a little camera travel is a lot of angular sweep, and raising them lets
 the player peek behind cover without moving anything.
 
 ## Physics (2026-07-11, cannon-es — "scoped physics")
-The ~17 props are **cannon-es rigid bodies** (pure JS, no wasm — chosen over Rapier
+The 36 props are **cannon-es rigid bodies** (pure JS, no wasm — chosen over Rapier
 to avoid wasm-bundling risk in the Devvit webview). They collide (no clipping), get
 shoved, and can be knocked/dragged off the desk. Design:
 - Each `build*()` sets `group.userData.phys = {hx,hy,hz,mass}`. **The body origin is
@@ -310,7 +317,7 @@ before any `devvit upload`:
   - `scene.ts` — `DeskGame`: builds the 3D desk/objects/critter, lighting, the
     drag-rummage + spot-and-click logic (`onDown` decides catch-vs-drag by raycast),
     occlusion hiding, `searching → found` state, hint marker, hand-rolled tweens.
-  - `ui.ts` — `createUI()`: intro (with streak) / HUD (clue+moves+timer) / Journal
+  - `ui.ts` — `createUI()`: intro (with streak) / HUD (moves+timer+hearts) / Journal
     (community stats, streak, Dex, share); daily vs practice variants.
   - `net.ts` — `fetchState`/`submitSolve`; try the server, else localStorage.
   - `game.ts` — bootstraps everything, wires daily vs practice, RAF loop.
