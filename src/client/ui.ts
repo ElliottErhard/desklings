@@ -28,7 +28,7 @@ export type JournalView = {
   collection: string[];
   streak: number;
   beatPct: number;
-  avgMoves: number;
+  avgMs: number;
   playedCount: number;
   best: { moves: number; ms: number } | null;
   newBest: boolean;
@@ -152,13 +152,17 @@ export function createUI(): UI {
       hide(hud);
       const sp = view.species;
       const isCommon = sp.rarity === 'Common';
-      // No leaderboard in this iteration (deliberate): ranking players on fewest
-      // moves told them not to rummage, which is the whole game. Scoring is
-      // personal now — your time, your best, your streak, your Dex.
+      // Only the Common hunt is ranked, and it is ranked on TIME — never on moves,
+      // which would tell the player not to rummage (the whole game). With a field of
+      // one there is nobody to beat, so say so rather than claiming a percentile.
+      const rank =
+        view.playedCount < 2
+          ? `<div class="community">You're the first hunter on the desk today.</div>`
+          : `<div class="community">Faster than <b>${view.beatPct}%</b> of today's ${view.playedCount} hunters · average ${fmt(view.avgMs)}</div>`;
       const community = view.practice
         ? ''
         : isCommon
-          ? `<div class="streak-big">🔥 ${view.streak}-day streak</div>`
+          ? `<div class="streak-big">🔥 ${view.streak}-day streak</div>${rank}`
           : `<div class="community">A <b style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toLowerCase()}</b> catch — into the Dex it goes.</div>`;
       const rating = ratingFor(view.moves);
       const bestLine = view.practice
@@ -168,7 +172,8 @@ export function createUI(): UI {
           : view.best
             ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
             : '';
-      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.`;
+      const beatLine = !view.practice && isCommon && view.playedCount >= 2 ? ` Faster than ${view.beatPct}% of today's hunters.` : '';
+      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.${beatLine}`;
       const footer = view.practice
         ? `<button id="again-btn">Back to the desk</button>`
         : `<button id="share-btn">Copy result</button>

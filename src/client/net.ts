@@ -51,9 +51,11 @@ function save(s: LocalSave): void {
   }
 }
 
-function beatFromMoves(moves: number): number {
-  return Math.max(4, Math.min(96, 100 - moves * 9));
-}
+// An offline preview has no field to rank against, so it reports none: playedCount
+// 1 (just you) and no percentile. The UI shows the "first hunter today" line for
+// that case. Don't fake a percentile here — the old fallback derived one from
+// MOVES, which is exactly the scoring the game moved away from.
+const SOLO = { beatPct: 0, avgMs: 0, playedCount: 1 };
 
 // Today's done map, cleared if the stored one is from a previous day.
 function doneToday(s: LocalSave, day: string): Record<string, number> {
@@ -71,14 +73,13 @@ function localState(): DailyState {
     done: sp.id in done,
     moves: sp.id in done ? done[sp.id]! : null,
   }));
-  const common = targets[0]!;
   return {
     day,
     targets,
     streak: s.streak,
     collection: s.collection,
-    commonBeatPct: common.done && common.moves !== null ? beatFromMoves(common.moves) : null,
-    commonPlayedCount: 1,
+    commonBeatPct: null,
+    commonPlayedCount: SOLO.playedCount,
   };
 }
 
@@ -91,7 +92,7 @@ function localSolve(p: SolvePayload): SolveResult {
     s.done = {};
   }
   if (p.speciesId in s.done) {
-    return { rarity: sp.rarity, streak: s.streak, collection: s.collection, beatPct: sp.rarity === 'Common' ? beatFromMoves(s.done[p.speciesId]!) : 0, avgMoves: 6, playedCount: 1, alreadyDone: true };
+    return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: true };
   }
   s.done[p.speciesId] = p.moves;
   if (!s.collection.includes(p.speciesId)) s.collection.push(p.speciesId);
@@ -102,5 +103,5 @@ function localSolve(p: SolvePayload): SolveResult {
     s.lastCommonDay = day;
   }
   save(s);
-  return { rarity: sp.rarity, streak: s.streak, collection: s.collection, beatPct: sp.rarity === 'Common' ? beatFromMoves(p.moves) : 0, avgMoves: 6, playedCount: 1, alreadyDone: false };
+  return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: false };
 }

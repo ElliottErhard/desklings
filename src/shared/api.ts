@@ -32,8 +32,9 @@ export type SolveResult = {
   streak: number;
   collection: string[];
   // Community stats are only meaningful for the Common hunt; 0 otherwise.
+  // The day is ranked on TIME, never on moves — see the zAdd in server/routes/api.ts.
   beatPct: number;
-  avgMoves: number;
+  avgMs: number;
   playedCount: number;
   alreadyDone: boolean;
 };

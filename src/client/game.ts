@@ -91,11 +91,14 @@ async function main(): Promise<void> {
 
   async function handleCaught(sp: Species, moves: number, ms: number): Promise<void> {
     if (practice) {
-      ui.showJournal({ species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, beatPct: 0, avgMoves: 0, playedCount: 0, best: null, newBest: false }, backToDesk);
+      ui.showJournal({ species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, beatPct: 0, avgMs: 0, playedCount: 0, best: null, newBest: false }, backToDesk);
       return;
     }
     const prev = loadBest();
-    const newBest = !prev || moves < prev.moves || (moves === prev.moves && ms < prev.ms);
+    // The PB is beaten on TIME, to match the day's ranking. It used to compare
+    // moves first, which quietly told the player to stop rummaging to keep a
+    // good score — the same trap the leaderboard fell into.
+    const newBest = !prev || ms < prev.ms;
     if (newBest) saveBest({ moves, ms });
     const result = await submitSolve({ moves, timeMs: ms, speciesId: sp.id });
 
@@ -120,7 +123,7 @@ async function main(): Promise<void> {
       collection: state.collection,
       streak: result.streak,
       beatPct: result.beatPct,
-      avgMoves: result.avgMoves,
+      avgMs: result.avgMs,
       playedCount: result.playedCount,
       best: newBest ? { moves, ms } : prev,
       newBest,

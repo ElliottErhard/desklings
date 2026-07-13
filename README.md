@@ -1,30 +1,74 @@
-## Devvit Phaser Starter
+# Desklings
 
-A starter to build web applications on Reddit's developer platform
+**Something is hiding on your desk. Find it.**
 
-- [Devvit](https://developers.reddit.com/): A way to build and deploy immersive games on Reddit
-- [Vite](https://vite.dev/): For compiling the webView
-- [Phaser](https://phaser.io/): 2D game engine
-- [Hono](https://hono.dev/): For backend logic
-- [TypeScript](https://www.typescriptlang.org/): For type safety
+A daily hidden-object hunt for Reddit, built on
+[Devvit](https://developers.reddit.com/). Every day, three desklings — one
+Common, one Rare, one Legendary — burrow into a cluttered 3D workstation. You get
+a one-line clue about *where* on the desk each one is lurking. Everything else is
+your problem.
 
-## Getting Started
+The hook: **you have to actually rummage.** The desk is a real physics toy. Books
+stack, mugs tip and spill, papers slide, a shoved bottle skitters into its
+neighbours. The critter is hidden by genuine 3D occlusion — no outline, no
+telegraph, no shimmer — and it takes on the colour of whatever it's hiding behind.
+The only way to find it is to pick things up and put them somewhere else. Spot it,
+click it, catch it.
 
-> Make sure you have Node 22 downloaded on your machine before running!
+Knock something off the desk and it costs you a heart. Five hearts. The desk lamp
+is a real switch, and turning it off is a real tactic — in the dark, a deskling's
+eyes give it away.
 
-1. Run `npm create devvit@latest --template=phaser`
-2. Go through the installation wizard. You will need to create a Reddit account and connect it to Reddit developers
-3. Copy the command on the success page into your terminal
+## The daily
+
+- **Three critters a day**, shared by everyone, seeded from the date. Rarer ones
+  are smaller and hide better.
+- **Spoiler-proof:** the critter and its clue are the same for everyone, but the
+  exact hiding spot is rolled per-player — so you can't be told the answer in the
+  comments.
+- **Streak** on the Common catch, a **Dex** of all nine species, and a **daily
+  ranking on time** — how many of today's hunters you beat.
+- Caught all three? Practice mode reshuffles the desk as many times as you like.
+
+## Built with
+
+- [Devvit](https://developers.reddit.com/) — Reddit's developer platform
+- [three.js](https://threejs.org/) — the 3D desk, rendered in a webview
+- [cannon-es](https://pmndrs.github.io/cannon-es/) — rigid-body physics for every
+  prop on the desk
+- [Hono](https://hono.dev/) + Redis — the daily state, streaks, Dex, and ranking
+- [Vite](https://vite.dev/) and [TypeScript](https://www.typescriptlang.org/)
+
+Every object on the desk is **authored in code** — there are no external models,
+textures, or images anywhere in this project. The whole scene is geometry and
+canvas-drawn textures, and all the sound is synthesized in WebAudio at runtime.
+
+## Running it
+
+Requires Node 22+.
+
+```sh
+npm install
+npm run login     # connect the CLI to your Reddit account
+npm run dev       # devvit playtest against your test subreddit
+```
+
+To play the game loop locally without Devvit — the webview is plain three.js, and
+the client falls back to `localStorage` when there's no server:
+
+```sh
+npm run build
+cd dist/client && python -m http.server 8099   # then open /game.html
+```
 
 ## Commands
 
-- `npm run dev`: Starts a development server where you can develop your application live on Reddit.
-- `npm run build`: Builds your client and server projects
-- `npm run deploy`: Uploads a new version of your app
-- `npm run launch`: Publishes your app for review
-- `npm run login`: Logs your CLI into Reddit
-- `npm run type-check`: Type checks, lints, and prettifies your app
+- `npm run build` — build the client and server
+- `npm run dev` — playtest live on Reddit
+- `npm run deploy` — type-check, lint, and upload a new version
+- `npm run launch` — deploy and publish for review
+- `npm run type-check` — `tsc --build`
 
-## Credits
+## License
 
-Thanks to the Phaser team for [providing a great template](https://github.com/phaserjs/template-vite-ts)!
+BSD-3-Clause.

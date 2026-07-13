@@ -19,13 +19,33 @@ async function getJson<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
-function beatPct(rank: number, count: number): number {
+// The day's sorted set is scored on TIME (ascending), so rank 0 is the fastest
+// hunter and you have beaten everyone ranked below you.
+function pctBeaten(rank: number, count: number): number {
   if (count <= 1) return 100;
   return Math.round(((count - 1 - rank) / (count - 1)) * 100);
 }
 
 type StreakSave = { lastDay: string; count: number };
 type DoneSave = { moves: number; timeMs: number };
+
+// Today's field, for the Common hunt only (the one shared, ranked hunt).
+// MUST be read after the zAdd, or the player is missing from their own field.
+async function community(
+  day: string,
+  u: string,
+  isCommon: boolean
+): Promise<{ beatPct: number; avgMs: number; playedCount: number }> {
+  if (!isCommon) return { beatPct: 0, avgMs: 0, playedCount: 0 };
+  const count = await redis.zCard(`day:${day}`);
+  if (count === 0) return { beatPct: 0, avgMs: 0, playedCount: 0 };
+  const [rank, sum] = await Promise.all([redis.zRank(`day:${day}`, u), redis.get(`sum:${day}`)]);
+  return {
+    beatPct: pctBeaten(rank ?? 0, count),
+    avgMs: Math.round(Number(sum ?? '0') / count),
+    playedCount: count,
+  };
+}
 
 api.get('/daily-state', async (c) => {
   const day = dayKey();
@@ -51,7 +71,7 @@ api.get('/daily-state', async (c) => {
   let commonBeatPct: number | null = null;
   if (dones[0]) {
     const rank = await redis.zRank(`day:${day}`, u);
-    commonBeatPct = beatPct(rank ?? 0, playedCount);
+    commonBeatPct = pctBeaten(rank ?? 0, playedCount);
   }
 
   const body: DailyState = {
@@ -78,16 +98,11 @@ api.post('/solve', async (c) => {
   const streak = await getJson<StreakSave>(`streak:${u}`, { lastDay: '', count: 0 });
 
   if (existing) {
-    const count = await redis.zCard(`day:${day}`);
-    const rank = isCommon ? ((await redis.zRank(`day:${day}`, u)) ?? 0) : 0;
-    const sum = Number((await redis.get(`sum:${day}`)) ?? '0');
     const already: SolveResult = {
       rarity: sp.rarity,
       streak: streak.count,
       collection,
-      beatPct: isCommon ? beatPct(rank, count) : 0,
-      avgMoves: count > 0 ? Math.round(sum / count) : payload.moves,
-      playedCount: count,
+      ...(await community(day, u, isCommon)),
       alreadyDone: true,
     };
     return c.json(already);
@@ -101,16 +116,14 @@ api.post('/solve', async (c) => {
   }
 
   let nextStreak = streak.count;
-  const beat = 0;
-  const avg = payload.moves;
-  const count = await redis.zCard(`day:${day}`);
   if (isCommon) {
-    // NO LEADERBOARD in this iteration (deliberate). We used to rank the day on
-    // `score: payload.moves` — i.e. the winner was whoever touched the desk
-    // LEAST, which is the exact opposite of what a rummaging game should reward.
-    // The Common hunt still drives the streak. The `day:*` sorted set is simply
-    // no longer written; the read paths above tolerate it being empty, so
-    // ranking can be switched back on later by restoring the zAdd.
+    // The day is ranked on TIME. It used to be ranked on `score: payload.moves` —
+    // i.e. the winner was whoever touched the desk LEAST, the exact opposite of
+    // what a rummaging game should reward. Never score this on moves again.
+    // `sum:` accumulates times so we can show the field's average.
+    await redis.zAdd(`day:${day}`, { score: payload.timeMs, member: u });
+    await redis.incrBy(`sum:${day}`, payload.timeMs);
+
     const yesterday = dayKey(new Date(Date.now() - 86400000));
     nextStreak = streak.lastDay === yesterday ? streak.count + 1 : 1;
     await redis.set(`streak:${u}`, JSON.stringify({ lastDay: day, count: nextStreak }));
@@ -120,9 +133,8 @@ api.post('/solve', async (c) => {
     rarity: sp.rarity,
     streak: nextStreak,
     collection,
-    beatPct: beat,
-    avgMoves: avg,
-    playedCount: count,
+    // Read after the zAdd above, so this hunter is counted in their own field.
+    ...(await community(day, u, isCommon)),
     alreadyDone: false,
   };
   return c.json(result);

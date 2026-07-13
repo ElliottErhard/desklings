@@ -29,10 +29,20 @@ built on. The rework:
   a spot hidden head-on can otherwise be revealed by sweeping the mouse, i.e. found
   with zero rummaging. If you change the roam multipliers in `update()`, change the
   matching offsets in `isOccluded` or this check silently stops meaning anything.
-- **No leaderboard** (product call). The `day:*` sorted set is no longer written and
-  the "beat X% of hunters" line is gone; scoring is personal (time, moves as flavour,
-  PB, streak, Dex). Restore the `zAdd` in `api.ts` to bring ranking back — but rank
-  on TIME, never on moves.
+- **Ranked on TIME, never on moves** (restored 2026-07-12 after a brief no-leaderboard
+  iteration). `api.ts` `zAdd`s the `day:*` sorted set with `score: payload.timeMs`, so
+  rank 0 = fastest and `pctBeaten()` reports who you beat; `sum:*` accumulates times for
+  the field average. **Never score this on moves again** — that was the original bug: it
+  crowned whoever touched the desk LEAST, i.e. told the player not to use the physics the
+  whole game is built on. The same trap had also crept into the personal best (it compared
+  moves first) — **the PB is now beaten on time too** (`game.ts`). `moves` survives only as
+  flavour (`ratingFor`, an explicitly non-ranking title).
+  Community stats are read AFTER the `zAdd` so the hunter is counted in their own field, and
+  only the **Common** hunt is ranked. With a field of one there is nobody to beat, so the
+  journal says "You're the first hunter on the desk today" instead of claiming a percentile —
+  and the **offline localStorage fallback always takes that branch** (`SOLO` in net.ts), because
+  a local preview has no field. Don't re-fake a percentile there; the old fallback derived one
+  from moves.
 - **Lives 3 → 5** (`START_LIVES`): a crowded desk sheds props off the edge far more
   often. The HUD renders `max` hearts — don't hardcode it again.
 
@@ -104,9 +114,10 @@ strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
   velocity-scaled `knock` wired to cannon `collide` events (>1.6 m/s, 80ms
   throttle), catch arpeggio, lose stings, quiet ambient hum. Unlocks on first
   pointerdown; mute button `#mute-btn` persists in localStorage.
-- **Rating + PB**: `ratingFor(moves)` in ui.ts (Eagle-eyed ≤2 / Sharp ≤4 /
-  Thorough ≤8 / Demolition crew); PB stored as `"moves|ms"` string in
-  localStorage (`desklings-best`, no JSON casts) — daily hunts only.
+- **Rating + PB**: `ratingFor(moves)` in ui.ts (Eagle-eyed ≤5 / Sharp ≤12 /
+  Thorough ≤22 / Demolition crew) — a flavour title, NOT a ranking. PB stored as
+  `"moves|ms"` string in localStorage (`desklings-best`, no JSON casts) — daily
+  hunts only, and **beaten on time** (see the ranking note above).
 - **Onboarding**: `#coach` marks on first hunt, fade on first move,
   `desklings-coached` flag.
 - **Drag feel / "real + chaotic" physics** (2nd pass): (a) **real colliders** —
@@ -274,6 +285,20 @@ isn't running (so plain local preview still plays).
 celebration), score rating/par + personal best, in-session return pull (countdown,
 Dex progress, streak stakes), first-run onboarding, mobile pass. **Parked:**
 user-hidden UGC layer, weekly narrative meta.
+
+## What actually ships to Reddit (hygiene pass 2026-07-12)
+The template leaves cruft that is invisible locally but LIVE on Reddit — check this
+before any `devvit upload`:
+- **`devvit.json` menu items are real moderator UI.** The template's "Example form"
+  item (+ `forms.ts` + the `forms` block + the `/internal/form` route) shipped a
+  literal *"Form says: …"* toast into every installing subreddit. All removed — if
+  you add a menu item, it is a user-facing feature, not a debug hook.
+- **`public/` is copied into the webview payload.** The template's `snoo.png`,
+  `assets/bg.png` and `assets/logo.png` (~330 KB) were referenced by nothing and
+  shipping anyway. `public/` is now empty by design — **no external images: all
+  geometry and textures are authored in code.**
+- **README is the judges' first read.** It was still the Phaser starter's README
+  (wrong engine, wrong project, thanking the Phaser team). Rewritten.
 
 ## Layout (Devvit Web template conventions — see AGENTS.md)
 - `src/client/` — three.js webview (Vite). Entrypoints per `devvit.json`:
