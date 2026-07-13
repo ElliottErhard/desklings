@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   //
   // The Rare and the Legendary are ONE SHOT. They carry no streak and no rank, so a
   // hard fail there is safe — and it's what makes catching a Legendary mean something.
-  game.onLose = (sp) => {
+  game.onLose = (sp, reason) => {
     const oneShot = !practice && sp.rarity !== 'Common';
     if (oneShot) {
       // Settle it as escaped: no Dex entry, no streak, and it can't be hunted again today.
@@ -116,6 +116,7 @@ async function main(): Promise<void> {
     }
     ui.showLose(
       sp,
+      reason,
       oneShot
         ? null // no second chance
         : () => {

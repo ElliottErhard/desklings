@@ -249,6 +249,33 @@ button.ghost:hover {
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
 }
 
+/* A timeout spent the clock, not the hearts — so it shows the clock, spent. */
+.clock-out {
+  font-family: Georgia, serif;
+  font-size: 2rem;
+  font-weight: bold;
+  letter-spacing: 2px;
+  color: #e0574e;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+}
+
+/* The last 15 seconds. This is the only warning the player gets, so it has to read. */
+#timer.urgent {
+  color: #ff6b5e;
+  animation: timer-pulse 1s ease-in-out infinite;
+}
+
+@keyframes timer-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
 .lose-body {
   max-width: 420px;
   font-size: 1.05rem;

@@ -28,6 +28,9 @@ type SphCol = { t: 'sph'; r: number; x?: number; y?: number; z?: number };
 type Collider = BoxCol | CylCol | SphCol;
 type PhysSpec = { hx: number; hy: number; hz: number; mass: number; cols?: Collider[] };
 type SpotKind = 'clutter';
+// The two ways a hunt ends badly. They read very differently to the player — one is
+// "you were careless", the other is "you were too slow" — so the lose screen says which.
+export type LoseReason = 'wrecked' | 'timeout';
 // `hy` is the prop's half-height. The BODY origin sits at the prop's centre (so
 // the centre of mass is in the middle and it topples honestly), while the VISUAL
 // group's origin is at its base — hence every mesh sync offsets down by hy.
@@ -133,10 +136,17 @@ const MAX_CARRY_Y = DESK_TOP + 1.05;
 // the desk when you take hold of it, and drops back when you let go.
 const GRAB_LIFT = 0.12;
 // Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
-const DIFF: Record<Rarity, { scale: number; hint: number }> = {
-  Common: { scale: 0.46, hint: 32 },
-  Rare: { scale: 0.4, hint: 48 },
-  Legendary: { scale: 0.34, hint: 64 },
+// `limit` is a HARD TIME LIMIT, per attempt — run it out and the deskling escapes.
+// `hint` is when the gold pin appears over it (anti-frustration), and must stay well
+// under `limit` or it's useless.
+//
+// THESE NUMBERS ARE THE #1 TUNING KNOB and they are guesses until someone plays a real
+// hunt on a real device. Too tight and a fair search becomes a coin-flip; too loose and
+// the countdown is decoration. Tune `limit` first, `hint` second.
+const DIFF: Record<Rarity, { scale: number; hint: number; limit: number }> = {
+  Common: { scale: 0.46, hint: 55, limit: 90 },
+  Rare: { scale: 0.4, hint: 75, limit: 120 },
+  Legendary: { scale: 0.34, hint: 95, limit: 150 },
 };
 // Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
 // fallen once (costing a life), then let it rest on the floor. It stays down.
@@ -229,6 +239,17 @@ export class DeskGame {
   private critterEyes: THREE.Mesh[] = [];
   private blinkT = 3;
   private hintDelay = 35;
+  // TWO clocks, and they must stay separate.
+  //
+  // `elapsed` is the TOTAL across every attempt — it's what gets ranked and what the
+  // journal reports, so wrecking the desk and retrying still costs you (see start()'s
+  // carryClock). `attempt` is the per-attempt countdown and RESETS on every retry.
+  //
+  // If the time limit ran off `elapsed` instead, a carried-over clock could hand you a
+  // retry that's already expired — an unwinnable hunt. The retry has to be playable; it
+  // just must not be free.
+  private attempt = 0;
+  private limit = 90;
   private critterBaseScale = 0.5;
   private readonly focus = new THREE.Vector3();
   private readonly focusCam = new THREE.Vector3();
@@ -259,7 +280,7 @@ export class DeskGame {
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
-  onLose: (sp: Species) => void = () => {};
+  onLose: (sp: Species, reason: LoseReason) => void = () => {};
   // Set while a SCROLLING overlay (the index) is up. The desk keeps stepping 40+
   // physics bodies and re-running shadows + the bloom composer every frame otherwise,
   // which competes with the scroll for the same 16ms and makes it stutter badly
@@ -1895,6 +1916,8 @@ export class DeskGame {
       this.moves = 0;
       this.moved.clear();
     }
+    // ALWAYS reset — a retry must be playable. Only `elapsed` (the ranked total) carries.
+    this.attempt = 0;
     this.lives = START_LIVES;
     this.tweens = [];
     this.grabbed = null;
@@ -1942,6 +1965,7 @@ export class DeskGame {
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
     this.hintDelay = diff.hint;
+    this.limit = diff.limit;
 
     // Pick the spot BEFORE building the critter — its camouflage tint depends on
     // what it's hiding on. Weighted 70% toward the clue's REGION (not a category:
@@ -2336,13 +2360,13 @@ export class DeskGame {
   // never learn that it was inside the mug, so you never learn that inside-the-mug is
   // a place to look. Easing the camera onto the spot turns the loss into information,
   // and "it was WHERE?" is a much better feeling than a shrug.
-  private revealDefeat(): void {
+  private revealDefeat(reason: LoseReason): void {
     this.state = 'revealed';
     this.grabbed = null;
     this.clearHint();
     this.foundT = 0;
     sfx.fail();
-    this.onStatus('There it is…');
+    this.onStatus(reason === 'timeout' ? "Time's up — there it is…" : 'There it is…');
 
     this.critter.getWorldPosition(this.worldPos);
     this.focus.copy(this.worldPos);
@@ -2369,7 +2393,7 @@ export class DeskGame {
     this.tweens.push({ target: this.critter.scale, fromX: s0, fromY: s0, fromZ: s0, toX: s1, toY: s1, toZ: s1, t: 0, dur: 0.4, ease: easeOutBack });
     this.markCritter(true);
 
-    window.setTimeout(() => this.onLose(this.species), 2400);
+    window.setTimeout(() => this.onLose(this.species, reason), 2400);
   }
 
   // A glowing pin floating over the critter — used both for the anti-frustration hint
@@ -2395,7 +2419,7 @@ export class DeskGame {
     this.lives -= 1;
     this.onLives(this.lives, START_LIVES);
     if (this.lives <= 0) {
-      this.revealDefeat();
+      this.revealDefeat('wrecked');
     } else {
       sfx.lose();
       // The last warning names the stake. A generic "careful" on every drop never
@@ -2612,7 +2636,17 @@ export class DeskGame {
 
     if (this.state === 'searching') {
       this.elapsed += dt;
-      this.onTick(this.elapsed * 1000);
+      this.attempt += dt;
+      // The HUD counts DOWN. A count-up timer is a stopwatch; a count-down timer is a
+      // threat, and the player has to be able to feel the hunt getting away from them.
+      const left = Math.max(0, this.limit - this.attempt);
+      this.onTick(left * 1000);
+
+      if (this.attempt >= this.limit) {
+        this.revealDefeat('timeout');
+        return;
+      }
+
       this.maybeHint();
       if (this.hintMark) this.hintMark.position.y += Math.sin(this.elapsed * 4) * dt * 0.6;
 

@@ -1,5 +1,6 @@
 import { RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
 import { DailyState } from '../shared/api';
+import type { LoseReason } from './scene';
 
 function fmt(ms: number): string {
   const s = Math.floor(ms / 1000);
@@ -63,7 +64,7 @@ export type UI = {
   showJournal: (view: JournalView, onAgain: () => void) => void;
   // onRetry === null means there IS no retry: a one-shot Rare/Legendary escaped and is
   // gone until tomorrow.
-  showLose: (species: Species, onRetry: (() => void) | null, onBack: () => void) => void;
+  showLose: (species: Species, reason: LoseReason, onRetry: (() => void) | null, onBack: () => void) => void;
   // The Dex is opened from the intro and owns its own Back — see createUI.
   // Raised while the index is open so the caller can pause the 3D scene: a live desk
   // (physics + shadows + bloom, every frame) makes the index scroll stutter.
@@ -151,6 +152,7 @@ export function createUI(): UI {
   const loseHearts = el('lose-hearts');
   const loseBody = el('lose-body');
   const loseHint = el('lose-hint');
+  const loseTitle = el('lose-title');
   const dex = el('dex');
   const dexBody = el('dex-body');
   const dexCount = el('dex-count');
@@ -242,8 +244,11 @@ export function createUI(): UI {
     setMoves(n) {
       moves.textContent = `Moves: ${n}`;
     },
+    // This is TIME REMAINING, not elapsed — run it out and the deskling escapes. It goes
+    // urgent under 15s, which is the only warning the player gets.
     setTimer(ms) {
       timer.textContent = fmt(ms);
+      timer.classList.toggle('urgent', ms <= 15000);
     },
     setLives(n, max) {
       heartMax = max;
@@ -319,23 +324,35 @@ export function createUI(): UI {
         };
       }
     },
-    showLose(species, onRetry, onBack) {
+    showLose(species, reason, onRetry, onBack) {
       hide(hud);
       hide(intro);
       hide(journal);
       show(lose);
       coach.classList.remove('on');
-      // Say what happened and why, in the game's own vocabulary — the player knocked
-      // things off the desk, and that's what ended the hunt. No apology, no mood.
-      loseHearts.innerHTML = '<span class="heart empty">♥</span>'.repeat(heartMax);
-      loseBody.innerHTML = `Too much went over the edge, and the <b>${species.name}</b> slipped away in the noise.`;
+
+      // Name the actual mistake. "You were careless with the desk" and "you were too
+      // slow" are different lessons, and a screen that blurs them teaches neither.
+      if (reason === 'timeout') {
+        loseTitle.textContent = 'Out of time';
+        loseHearts.innerHTML = '<span class="clock-out">0:00</span>';
+        loseBody.innerHTML = `The <b>${species.name}</b> sat tight until the clock ran out, and slipped away while you were still digging.`;
+      } else {
+        loseTitle.textContent = 'The desk is a wreck';
+        loseHearts.innerHTML = '<span class="heart empty">♥</span>'.repeat(heartMax);
+        loseBody.innerHTML = `Too much went over the edge, and the <b>${species.name}</b> slipped away in the noise.`;
+      }
 
       const retryBtn = el<HTMLButtonElement>('lose-retry');
       if (onRetry) {
         retryBtn.classList.remove('hidden');
         retryBtn.onclick = () => onRetry();
-        // Be explicit that the retry is not free. The clock is the cost.
-        loseHint.innerHTML = 'It re-hides somewhere new — but <b>the clock keeps running</b>, so a wrecked desk costs you your time on the board.';
+        // Be explicit that the retry is not free — and name the right cost for the right
+        // failure. A timeout wasn't a wrecked desk, and saying so is just wrong.
+        loseHint.innerHTML =
+          reason === 'timeout'
+            ? 'You get a fresh minute and a half, and it re-hides somewhere new — but <b>your total time keeps climbing</b>, so this one is costing you the board.'
+            : 'It re-hides somewhere new, with the hearts restored — but <b>your total time keeps climbing</b>, so a wrecked desk costs you the board.';
       } else {
         // One shot a day. No retry button at all — offering one you can't use is worse
         // than not offering it.
@@ -352,7 +369,8 @@ export function createUI(): UI {
       coach.innerHTML = [
         'Drag things aside to rummage',
         'Spot the deskling? Tap it',
-        `Knock ${n} off the desk and the hunt is over`,
+        `Knock ${n} off the desk and it escapes`,
+        'The timer counts DOWN — run it out and it escapes too',
       ]
         .map((line) => `<div class="coach-line">${line}</div>`)
         .join('');

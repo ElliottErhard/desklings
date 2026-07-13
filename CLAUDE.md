@@ -339,6 +339,30 @@ before any `devvit upload`:
   (wrong engine, wrong project, thanking the Phaser team). Rewritten.
 
 ## Losing a hunt (2026-07-12) — what's at stake, and what must never be
+**Two ways to lose** (`LoseReason`): `wrecked` (out of hearts) and `timeout` (the clock
+ran out). Both run `revealDefeat()`. The lose screen names WHICH — "you were careless"
+and "you were too slow" are different lessons and a screen that blurs them teaches
+neither. Timeout used to just float a gold hint pin over the critter and let you play on
+forever; the pin is now only the anti-frustration nudge, and running the clock out is a
+real loss.
+
+**TWO CLOCKS, and they must stay separate:**
+- `elapsed` — the TOTAL across every attempt. Ranked, reported in the journal, and it
+  **carries across retries** (`start(sp, carryClock)`). This is what losing costs you.
+- `attempt` — the per-attempt countdown against `DIFF[rarity].limit`. It **always resets
+  on retry**, including a carried-clock one.
+
+They cannot be the same clock. If the limit ran off `elapsed`, a carried-over clock would
+hand you a retry that was *already expired* — an unwinnable hunt. A retry has to be
+playable; it just must not be free.
+
+**The HUD timer counts DOWN** (`setTimer` takes time REMAINING) and goes `.urgent` under
+15s. A count-up timer is a stopwatch; a count-down timer is a threat.
+
+**`DIFF.limit` (90/120/150s) is the #1 tuning knob and the numbers are GUESSES** until
+someone plays a real hunt on a real device. Too tight and a fair search becomes a
+coin-flip; too loose and the countdown is decoration. `hint` must stay well under `limit`.
+
 Retrying used to reset the clock, the moves AND the hearts, so **wrecking the desk cost
 literally nothing** and the hearts were decoration. Fixed by splitting the two layers:
 
