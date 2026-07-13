@@ -92,15 +92,37 @@ async function main(): Promise<void> {
   };
   const backToDesk = () => ui.showIntro(state, onHunt, beginPractice);
 
-  // Out of hearts. Retry re-rolls the same critter into a new hiding spot.
+  // Out of hearts.
+  //
+  // The Common is retryable forever — it carries the streak, and a streak must never
+  // die to a physics accident. But the retry CARRIES THE CLOCK (game.start(sp, true)),
+  // and the day is ranked on time, so wrecking the desk costs you the leaderboard
+  // instead of costing you the day.
+  //
+  // The Rare and the Legendary are ONE SHOT. They carry no streak and no rank, so a
+  // hard fail there is safe — and it's what makes catching a Legendary mean something.
   game.onLose = (sp) => {
+    const oneShot = !practice && sp.rarity !== 'Common';
+    if (oneShot) {
+      // Settle it as escaped: no Dex entry, no streak, and it can't be hunted again today.
+      void submitSolve({ moves: game.movesSoFar, timeMs: game.elapsedMs, speciesId: sp.id, caught: false }).then((r) => {
+        state.collection = r.collection;
+        const t = state.targets.find((x) => x.speciesId === sp.id);
+        if (t) {
+          t.done = true;
+          t.failed = true;
+        }
+      });
+    }
     ui.showLose(
       sp,
-      () => {
-        ui.startHud();
-        game.start(sp);
-        maybeCoach();
-      },
+      oneShot
+        ? null // no second chance
+        : () => {
+            ui.startHud();
+            game.start(sp, !practice); // daily retry keeps the clock running
+            maybeCoach();
+          },
       backToDesk
     );
   };
@@ -116,7 +138,7 @@ async function main(): Promise<void> {
     // good score — the same trap the leaderboard fell into.
     const newBest = !prev || ms < prev.ms;
     if (newBest) saveBest({ moves, ms });
-    const result = await submitSolve({ moves, timeMs: ms, speciesId: sp.id });
+    const result = await submitSolve({ moves, timeMs: ms, speciesId: sp.id, caught: true });
 
     // Fold the result back into the shared daily state so the intro reflects it.
     state.collection = result.collection;

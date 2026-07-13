@@ -338,6 +338,32 @@ before any `devvit upload`:
 - **README is the judges' first read.** It was still the Phaser starter's README
   (wrong engine, wrong project, thanking the Phaser team). Rewritten.
 
+## Losing a hunt (2026-07-12) — what's at stake, and what must never be
+Retrying used to reset the clock, the moves AND the hearts, so **wrecking the desk cost
+literally nothing** and the hearts were decoration. Fixed by splitting the two layers:
+
+- **The retention layer (streak + Dex) is never at risk.** You lose by knocking props off
+  a desk — a physics accident, often a cascade you didn't intend. Killing a 30-day streak
+  over that is unfair, and the player doesn't come back, which is the exact opposite of
+  what the app is for. **Do not make the Common hunt fail-terminal.**
+- **The competitive layer (time) absolutely is.** `start(species, carryClock)` — a daily
+  retry passes `true`, so the clock and moves **keep running across attempts**. The day is
+  ranked on time, so a wreck ruins your rank and nothing else. That's the whole cost.
+- **The Rare and the Legendary are ONE SHOT a day.** They carry no streak and no rank, so
+  a hard fail is safe there — and it's what makes a Legendary catch mean anything. A lost
+  one-shot posts `caught: false`, which settles the day for that species and **credits
+  nothing**: no Dex entry, no streak, no time on the board (`api.ts` returns early; net.ts
+  mirrors it). The intro shows an `escaped` card, not a `done` one — and `Target.done`
+  covers escaped too, so **never use `done` to mean "caught"** (it once told players
+  they'd caught all three when one had got away).
+- **Defeat REVEALS the spot** (`revealDefeat`, state `'revealed'`): the camera eases onto
+  the critter and it is **drawn through the clutter** (`depthTest = false`, `renderOrder
+  999`). The x-ray is the whole point — just pointing the camera at the spot reveals
+  nothing, because the critter is still behind the prop it was hiding behind, so the
+  player sees the same speaker they'd been staring at. Drawing it through means you see
+  the critter AND its cover together, which is the only way "it was behind the speaker"
+  is learnable. (Verified: without depthTest off, the reveal was invisible.)
+
 ## Screens (2026-07-12)
 Intro / HUD / Journal / **Lose** / **Dex**. The screens **do not paint over the desk** — a
 lamp-lit desk at night is the whole game, and the old flat scrim hid it behind a menu.

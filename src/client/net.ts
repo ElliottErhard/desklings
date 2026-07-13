@@ -30,8 +30,18 @@ export async function submitSolve(payload: SolvePayload): Promise<SolveResult> {
 
 // ---- local fallback ------------------------------------------------------
 
-// `done` maps speciesId -> moves for `doneDay` only; it resets each new day.
-type LocalSave = { lastCommonDay: string; streak: number; collection: string[]; doneDay: string; done: Record<string, number> };
+// `done` maps speciesId -> moves for `doneDay` only; it resets each new day. `failed`
+// lists the species that ESCAPED today (a one-shot Rare/Legendary whose hunt was lost):
+// settled for the day, but credited nothing. Kept as a separate list rather than
+// changing `done`'s shape, so saves written before this existed still load.
+type LocalSave = {
+  lastCommonDay: string;
+  streak: number;
+  collection: string[];
+  doneDay: string;
+  done: Record<string, number>;
+  failed?: string[];
+};
 
 function load(): LocalSave {
   try {
@@ -40,7 +50,7 @@ function load(): LocalSave {
   } catch {
     /* ignore */
   }
-  return { lastCommonDay: '', streak: 0, collection: [], doneDay: '', done: {} };
+  return { lastCommonDay: '', streak: 0, collection: [], doneDay: '', done: {}, failed: [] };
 }
 
 function save(s: LocalSave): void {
@@ -66,11 +76,13 @@ function localState(): DailyState {
   const day = dayKey();
   const s = load();
   const done = doneToday(s, day);
+  const failed = s.doneDay === day ? (s.failed ?? []) : [];
   const targets: Target[] = dailyTrio(day).map((sp) => ({
     speciesId: sp.id,
     rarity: sp.rarity,
     clue: clueFor(sp),
     done: sp.id in done,
+    failed: failed.includes(sp.id),
     moves: sp.id in done ? done[sp.id]! : null,
   }));
   return {
@@ -90,11 +102,22 @@ function localSolve(p: SolvePayload): SolveResult {
   if (s.doneDay !== day) {
     s.doneDay = day;
     s.done = {};
+    s.failed = [];
   }
+  if (!s.failed) s.failed = [];
   if (p.speciesId in s.done) {
     return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: true };
   }
   s.done[p.speciesId] = p.moves;
+
+  // A lost hunt settles the day and credits nothing — no Dex entry, no streak. Mirrors
+  // the server; if this fell through, escaping would still fill your index offline.
+  if (p.caught === false) {
+    s.failed.push(p.speciesId);
+    save(s);
+    return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: false };
+  }
+
   if (!s.collection.includes(p.speciesId)) s.collection.push(p.speciesId);
   // Streak advances on the Common catch (the daily anchor).
   if (sp.rarity === 'Common') {

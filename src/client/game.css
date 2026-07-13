@@ -169,6 +169,17 @@ button.card:focus-visible {
   opacity: 0.68;
 }
 
+/* Escaped: settled for today, but not a win. Deliberately colourless — it must not
+ * wear its rarity colour like a trophy. */
+.card.escaped {
+  opacity: 0.6;
+  border-left-color: #6a4a4a;
+}
+
+.card-state.escaped {
+  color: #c98a80;
+}
+
 .card-tier {
   font-size: 0.72rem;
   letter-spacing: 2px;

@@ -7,7 +7,12 @@ export type Target = {
   speciesId: string;
   rarity: Rarity;
   clue: string;
+  // `done` = settled for today, either way. `failed` = settled by ESCAPING, not by
+  // being caught: the Rare and the Legendary get ONE attempt a day, so wrecking the
+  // desk on one costs you it until tomorrow. The Common is never marked failed — it
+  // carries the streak, and a streak must not die to a physics accident.
   done: boolean;
+  failed: boolean;
   moves: number | null;
 };
 
@@ -25,6 +30,10 @@ export type SolvePayload = {
   moves: number;
   timeMs: number;
   speciesId: string;
+  // false = the hunt was LOST (the desk got wrecked). Only ever sent for a Rare or a
+  // Legendary, which are one-shot-a-day. A lost hunt settles the day for that species
+  // but adds nothing: no Dex entry, no streak, no leaderboard time.
+  caught: boolean;
 };
 
 export type SolveResult = {

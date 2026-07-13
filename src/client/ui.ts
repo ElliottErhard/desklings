@@ -61,7 +61,9 @@ export type UI = {
   setLives: (n: number, max: number) => void;
   setStatus: (msg: string) => void;
   showJournal: (view: JournalView, onAgain: () => void) => void;
-  showLose: (species: Species, onRetry: () => void, onBack: () => void) => void;
+  // onRetry === null means there IS no retry: a one-shot Rare/Legendary escaped and is
+  // gone until tomorrow.
+  showLose: (species: Species, onRetry: (() => void) | null, onBack: () => void) => void;
   // The Dex is opened from the intro and owns its own Back — see createUI.
   // Raised while the index is open so the caller can pause the 3D scene: a live desk
   // (physics + shadows + bloom, every frame) makes the index scroll stutter.
@@ -148,6 +150,7 @@ export function createUI(): UI {
   const lose = el('lose');
   const loseHearts = el('lose-hearts');
   const loseBody = el('lose-body');
+  const loseHint = el('lose-hint');
   const dex = el('dex');
   const dexBody = el('dex-body');
   const dexCount = el('dex-count');
@@ -177,14 +180,31 @@ export function createUI(): UI {
       currentCollection = state.collection;
       currentTargets = state.targets.map((t) => t.speciesId);
       lastIntro = () => api.showIntro(state, onHunt, onPractice);
-      const doneCount = state.targets.filter((t) => t.done).length;
-      const allDone = doneCount === state.targets.length;
+      // `done` covers escaped too, so it can't stand in for "caught" — telling someone
+      // they caught all three when one got away is just wrong.
+      const settled = state.targets.filter((t) => t.done).length;
+      const escaped = state.targets.filter((t) => t.failed).length;
+      const allSettled = settled === state.targets.length;
       introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
-      introSub.textContent = allDone ? "You've caught all three today — come back tomorrow!" : 'Three desklings are hiding today. One of each rarity.';
+      introSub.textContent = !allSettled
+        ? 'Three desklings are hiding today. One of each rarity.'
+        : escaped > 0
+          ? `Today's desk is settled — ${escaped === 1 ? 'one got away' : `${escaped} got away`}. A new trio surfaces tomorrow.`
+          : "You've caught all three today — come back tomorrow!";
 
       introTargets.innerHTML = state.targets
         .map((t) => {
           const col = RARITY_HEX[t.rarity];
+          // Escaped: a one-shot Rare/Legendary whose hunt was lost. Settled for today,
+          // but NOT caught — it never entered the Dex, and it can't be hunted again.
+          if (t.failed) {
+            const sp = speciesById(t.speciesId);
+            return `<div class="card escaped">
+                <div class="card-tier">${t.rarity}</div>
+                <div class="card-name">${sp.name}</div>
+                <div class="card-state escaped">It got away · back tomorrow</div>
+              </div>`;
+          }
           if (t.done) {
             const sp = speciesById(t.speciesId);
             return `<div class="card done" style="--rc:${col}">
@@ -309,7 +329,19 @@ export function createUI(): UI {
       // things off the desk, and that's what ended the hunt. No apology, no mood.
       loseHearts.innerHTML = '<span class="heart empty">♥</span>'.repeat(heartMax);
       loseBody.innerHTML = `Too much went over the edge, and the <b>${species.name}</b> slipped away in the noise.`;
-      el<HTMLButtonElement>('lose-retry').onclick = () => onRetry();
+
+      const retryBtn = el<HTMLButtonElement>('lose-retry');
+      if (onRetry) {
+        retryBtn.classList.remove('hidden');
+        retryBtn.onclick = () => onRetry();
+        // Be explicit that the retry is not free. The clock is the cost.
+        loseHint.innerHTML = 'It re-hides somewhere new — but <b>the clock keeps running</b>, so a wrecked desk costs you your time on the board.';
+      } else {
+        // One shot a day. No retry button at all — offering one you can't use is worse
+        // than not offering it.
+        retryBtn.classList.add('hidden');
+        loseHint.innerHTML = `A <b>${species.rarity.toLowerCase()}</b> deskling only surfaces once a day. It's gone until tomorrow.`;
+      }
       el<HTMLButtonElement>('lose-back').onclick = () => onBack();
     },
     showCoach() {

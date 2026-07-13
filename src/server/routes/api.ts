@@ -27,7 +27,8 @@ function pctBeaten(rank: number, count: number): number {
 }
 
 type StreakSave = { lastDay: string; count: number };
-type DoneSave = { moves: number; timeMs: number };
+// `failed` is optional so records written before one-shot rare hunts existed still parse.
+type DoneSave = { moves: number; timeMs: number; failed?: boolean };
 
 // Today's field, for the Common hunt only (the one shared, ranked hunt).
 // MUST be read after the zAdd, or the player is missing from their own field.
@@ -65,6 +66,7 @@ api.get('/daily-state', async (c) => {
     rarity: sp.rarity,
     clue: clueFor(sp),
     done: dones[i] !== null,
+    failed: dones[i]?.failed === true,
     moves: dones[i] ? dones[i]!.moves : null,
   }));
 
@@ -108,8 +110,24 @@ api.post('/solve', async (c) => {
     return c.json(already);
   }
 
-  // Record this species' completion for the day.
-  await redis.set(doneKey, JSON.stringify({ moves: payload.moves, timeMs: payload.timeMs }));
+  // Settle this species for the day — caught or escaped.
+  const caught = payload.caught !== false;
+  await redis.set(doneKey, JSON.stringify({ moves: payload.moves, timeMs: payload.timeMs, failed: !caught }));
+
+  // A LOST hunt settles the day and credits nothing: no Dex entry, no streak, no time
+  // on the board. Returning early here is what makes a one-shot Rare actually cost
+  // something — if it fell through, escaping would still fill your index.
+  if (!caught) {
+    const lost: SolveResult = {
+      rarity: sp.rarity,
+      streak: streak.count,
+      collection,
+      ...(await community(day, u, false)),
+      alreadyDone: false,
+    };
+    return c.json(lost);
+  }
+
   if (!collection.includes(sp.id)) {
     collection.push(sp.id);
     await redis.set(`dex:${u}`, JSON.stringify(collection));

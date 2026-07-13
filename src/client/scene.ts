@@ -239,12 +239,23 @@ export class DeskGame {
   private screenTex!: THREE.CanvasTexture;
 
   private species!: Species;
-  private state: 'idle' | 'searching' | 'found' = 'idle';
+  // 'revealed' = the hunt was lost and we're showing the player where it was hiding.
+  // It reuses the 'found' camera ease, but nothing is catchable in it.
+  private state: 'idle' | 'searching' | 'found' | 'revealed' = 'idle';
   private elapsed = 0;
   private lives = START_LIVES;
   private hintMark: THREE.Mesh | null = null;
   private moved = new Set<Prop>();
   private moves = 0;
+
+  // Exposed so a LOST one-shot hunt can be reported with the time and moves it burned.
+  get movesSoFar(): number {
+    return this.moves;
+  }
+
+  get elapsedMs(): number {
+    return this.elapsed * 1000;
+  }
 
   onTick: (ms: number) => void = () => {};
   onMoves: (n: number) => void = () => {};
@@ -1867,16 +1878,27 @@ export class DeskGame {
 
   // ---- gameplay ----------------------------------------------------------
 
-  start(species: Species): void {
+  // `carryClock` = this is a RETRY after wrecking the desk. The hearts and the desk
+  // reset (you couldn't play on otherwise) and the critter re-hides somewhere new, but
+  // the CLOCK AND MOVES KEEP RUNNING.
+  //
+  // That is the entire cost of losing, and it has to exist: a retry used to reset
+  // everything, so wrecking the desk was free and the hearts were decoration. Since the
+  // day is ranked on TIME, a carried clock means a wreck ruins your rank — while your
+  // streak and your Dex, which are the reasons you came back at all, are never at risk
+  // from a physics accident you didn't intend. Punish the leaderboard, not the player.
+  start(species: Species, carryClock = false): void {
     this.species = species;
     this.state = 'searching';
-    this.elapsed = 0;
-    this.moves = 0;
+    if (!carryClock) {
+      this.elapsed = 0;
+      this.moves = 0;
+      this.moved.clear();
+    }
     this.lives = START_LIVES;
-    this.moved.clear();
     this.tweens = [];
     this.grabbed = null;
-    this.onMoves(0);
+    this.onMoves(this.moves);
     this.onLives(this.lives, START_LIVES);
     this.onStatus('');
     this.clearHint();
@@ -2308,6 +2330,63 @@ export class DeskGame {
     window.setTimeout(() => this.onCaught(this.species, this.moves, this.elapsed * 1000), 1650);
   }
 
+  // Out of hearts. SHOW THE PLAYER WHERE IT WAS before handing off to the lose screen.
+  //
+  // A loss that just says "it got away" teaches nothing and reads as arbitrary — you
+  // never learn that it was inside the mug, so you never learn that inside-the-mug is
+  // a place to look. Easing the camera onto the spot turns the loss into information,
+  // and "it was WHERE?" is a much better feeling than a shrug.
+  private revealDefeat(): void {
+    this.state = 'revealed';
+    this.grabbed = null;
+    this.clearHint();
+    this.foundT = 0;
+    sfx.fail();
+    this.onStatus('There it is…');
+
+    this.critter.getWorldPosition(this.worldPos);
+    this.focus.copy(this.worldPos);
+    this.critter.visible = true;
+
+    // X-RAY IT. Just pointing the camera at the spot reveals nothing — the critter is
+    // still behind the prop it was hiding behind, so all the player sees is the same
+    // speaker they already stared at. Draw it THROUGH the clutter instead
+    // (depthTest off, drawn last), so the answer is unmissable AND still in place:
+    // "it was behind the speaker" is the lesson, and you can only learn it by seeing
+    // the critter and the speaker at the same time.
+    this.critter.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const mat of mats) {
+        mat.depthTest = false;
+        mat.depthWrite = false;
+      }
+      o.renderOrder = 999;
+    });
+
+    const s0 = this.critter.scale.x;
+    const s1 = s0 * 1.5;
+    this.tweens.push({ target: this.critter.scale, fromX: s0, fromY: s0, fromZ: s0, toX: s1, toY: s1, toZ: s1, t: 0, dur: 0.4, ease: easeOutBack });
+    this.markCritter(true);
+
+    window.setTimeout(() => this.onLose(this.species), 2400);
+  }
+
+  // A glowing pin floating over the critter — used both for the anti-frustration hint
+  // and for the reveal on defeat. `throughWalls` draws it over the clutter (the reveal
+  // wants to be seen; the hint is a nudge and should still respect the scene).
+  private markCritter(throughWalls = false): void {
+    this.critter.getWorldPosition(this.worldPos);
+    const m = this.mesh(new THREE.SphereGeometry(0.14, 10, 10), this.glow(0xffcf6b, 1.2), false);
+    m.position.set(this.worldPos.x, this.worldPos.y + 2.4, this.worldPos.z);
+    if (throughWalls && !Array.isArray(m.material)) {
+      m.material.depthTest = false;
+      m.renderOrder = 999;
+    }
+    this.scene.add(m);
+    this.hintMark = m;
+  }
+
   private loseLife(prop: Prop): void {
     // The prop is left where it fell — it stays down on the floor, not
     // respawned. Losing it off the desk just costs a life.
@@ -2316,12 +2395,7 @@ export class DeskGame {
     this.lives -= 1;
     this.onLives(this.lives, START_LIVES);
     if (this.lives <= 0) {
-      this.state = 'idle';
-      sfx.fail();
-      this.onStatus('');
-      // Hand the loss to the UI instead of silently restarting after 1.5s. A hunt
-      // ending with no screen just looked like the game had glitched.
-      this.onLose(this.species);
+      this.revealDefeat();
     } else {
       sfx.lose();
       // The last warning names the stake. A generic "careful" on every drop never
@@ -2394,11 +2468,7 @@ export class DeskGame {
 
   private maybeHint(): void {
     if (this.hintMark || this.elapsed < this.hintDelay) return;
-    this.critter.getWorldPosition(this.worldPos);
-    const m = this.mesh(new THREE.SphereGeometry(0.14, 10, 10), this.glow(0xffcf6b, 1.2), false);
-    m.position.set(this.worldPos.x, this.worldPos.y + 2.4, this.worldPos.z);
-    this.scene.add(m);
-    this.hintMark = m;
+    this.markCritter();
   }
 
   // ---- loop --------------------------------------------------------------
@@ -2559,7 +2629,7 @@ export class DeskGame {
         if (this.blinkT <= 0) this.blinkT = 2.2 + Math.random() * 3.4;
       }
     }
-    if (this.state === 'found' && this.critter.visible) {
+    if ((this.state === 'found' || this.state === 'revealed') && this.critter.visible) {
       this.critter.rotation.y += dt * 1.2;
       this.foundT = Math.min(1, this.foundT + dt * 1.4);
     }
@@ -2574,8 +2644,9 @@ export class DeskGame {
     }
     this.camera.position.set(this.camBasePos.x + this.curX * 1.1, this.camBasePos.y - this.curY * 0.5, this.camBasePos.z);
     this.lookMix.set(this.camBaseLook.x + this.curX * 2.0, this.camBaseLook.y + this.curY * 1.3, this.camBaseLook.z);
-    if (this.state === 'found') {
-      // Ease in toward the caught critter for the celebration beat.
+    if (this.state === 'found' || this.state === 'revealed') {
+      // Ease in toward the critter — for the catch celebration, or to show the player
+      // the spot they failed to find.
       const f = easeOutCubic(this.foundT);
       this.focusCam.set(this.focus.x * 0.55, this.focus.y + 2.4, this.focus.z + 4.6);
       this.camera.position.lerpVectors(this.camera.position, this.focusCam, f * 0.55);
