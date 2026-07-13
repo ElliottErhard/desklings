@@ -1,3 +1,7 @@
+/* The inline feed card. It should look like the GAME — a warm lamp in a dark room —
+   not like a generic dark app screen, because it is the only preview of the game most
+   people ever get. The type matches the game's UI (Georgia for the title, as the intro
+   and the clue note use). */
 * {
   box-sizing: border-box;
   margin: 0;
@@ -14,36 +18,91 @@
   align-items: center;
   height: 100vh;
   margin: 0;
-  gap: 16px;
-  background: radial-gradient(circle at 50% 32%, #3a2f45 0%, #211b2b 70%);
+  gap: 14px;
+  padding: 20px;
+  overflow: hidden;
+  /* The lamp sits up and to the RIGHT, exactly where it sits on the desk. Two stacked
+     gradients: the warm pool, then the cool night room under it. */
+  background:
+    radial-gradient(circle at 74% 18%, rgba(255, 179, 71, 0.22) 0%, rgba(255, 179, 71, 0) 46%),
+    radial-gradient(circle at 50% 34%, #3a2f45 0%, #211b2b 68%, #171320 100%);
 }
 
-.badge {
-  font-size: 64px;
-  line-height: 1;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
+.mark {
+  width: 128px;
+  flex: none;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+}
+
+.mark svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Alive, not animated-for-the-sake-of-it: a long hold, one fast blink. A steady pulse
+   would read as a loading spinner. */
+.eyes {
+  transform-origin: 60px 76px;
+  animation: blink 5.2s ease-in-out infinite;
+}
+
+@keyframes blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.08); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eyes { animation: none; }
 }
 
 .content {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 0 24px;
+  gap: 10px;
+  padding: 0 8px;
 }
 
 .title {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 2em;
+  font-size: 2.1em;
   font-weight: bold;
   text-align: center;
+  letter-spacing: 0.01em;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
 }
 
 .description {
-  font-size: 1em;
+  font-size: 0.95em;
+  line-height: 1.45;
   text-align: center;
-  color: #b9ad97;
-  max-width: 320px;
+  color: #c6b9a2;
+  max-width: 330px;
+}
+
+.tiers {
+  display: flex;
+  gap: 14px;
+  list-style: none;
+  font-size: 0.74em;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #9b8f7d;
+}
+
+.tiers li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tiers i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pip);
+  box-shadow: 0 0 8px var(--pip);
 }
 
 .start-button {
@@ -54,15 +113,31 @@
   justify-content: center;
   line-height: 1;
   border: none;
-  padding: 10px 22px;
+  padding: 12px 26px;
   font-size: 1.1em;
   font-weight: bold;
   border-radius: 14px;
   cursor: pointer;
+  box-shadow: 0 6px 20px rgba(255, 179, 71, 0.22);
   transition: transform 0.15s ease, background-color 0.2s ease;
 }
 
 .start-button:hover {
   transform: scale(1.05);
   background-color: #ffd98a;
+}
+
+.foot {
+  margin-top: 10px;
+  font-size: 0.72em;
+  text-align: center;
+  color: #8a7f70;
+}
+
+/* Reddit renders this card at a lot of heights. Below ~340px tall the mark is the first
+   thing to go — the words carry the pitch, the picture only sells it. */
+@media (max-height: 340px) {
+  .mark { display: none; }
+  .app { gap: 10px; }
+  .foot { display: none; }
 }

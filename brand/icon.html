@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Desklings — subreddit icon</title>
+    <style>
+      /* Source for the subreddit icon. Screenshot this page at 512x512 to produce
+         brand/subreddit-icon.png. Authored like everything else in this project — no
+         stock art, no emoji. It lives OUTSIDE public/, which must stay EMPTY (public/ is
+         copied into the webview payload — see CLAUDE.md).
+
+         Reddit masks the icon to a CIRCLE and renders it as small as ~32px, so the read
+         at thumbnail size is the whole design: two big glowing eyes and a pair of
+         antennae peeking over a desk edge, warm lamp glow behind. Detail below that
+         threshold is wasted. */
+      html, body { margin: 0; padding: 0; background: #0e0b14; }
+      body { width: 512px; height: 512px; overflow: hidden; }
+      svg { display: block; }
+    </style>
+  </head>
+  <body>
+    <svg width="512" height="512" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="room" cx="0.62" cy="0.28" r="0.85">
+          <stop offset="0%" stop-color="#4a3550" />
+          <stop offset="55%" stop-color="#2a2035" />
+          <stop offset="100%" stop-color="#171320" />
+        </radialGradient>
+        <radialGradient id="lampGlow" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#ffcf6b" stop-opacity="0.85" />
+          <stop offset="45%" stop-color="#ffb347" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="#ffb347" stop-opacity="0" />
+        </radialGradient>
+        <linearGradient id="desk" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#6b4a30" />
+          <stop offset="100%" stop-color="#33221a" />
+        </linearGradient>
+        <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#6f5a86" />
+          <stop offset="100%" stop-color="#3a2d4b" />
+        </linearGradient>
+      </defs>
+
+      <!-- the room -->
+      <rect width="120" height="120" fill="url(#room)" />
+      <!-- the lamp's warm pool, off to the right, like the game's hero light -->
+      <circle cx="92" cy="30" r="46" fill="url(#lampGlow)" />
+
+      <!-- the deskling: antennae first so they sit behind the head -->
+      <g stroke="#2a2036" stroke-width="3.2" stroke-linecap="round" fill="none">
+        <path d="M46 56 Q40 38 33 31" />
+        <path d="M74 56 Q80 38 87 31" />
+      </g>
+      <circle cx="33" cy="30" r="4.6" fill="#ffd98a" />
+      <circle cx="87" cy="30" r="4.6" fill="#ffd98a" />
+
+      <!-- body: a dome, cut off by the desk edge so it reads as PEEKING over it -->
+      <path d="M26 100 Q26 48 60 48 Q94 48 94 100 Z" fill="url(#body)" />
+
+      <!-- eyes: the whole silhouette at 32px -->
+      <ellipse cx="46" cy="76" rx="11" ry="12" fill="#f6efdd" />
+      <ellipse cx="74" cy="76" rx="11" ry="12" fill="#f6efdd" />
+      <circle cx="47.5" cy="78" r="5.4" fill="#1b1524" />
+      <circle cx="75.5" cy="78" r="5.4" fill="#1b1524" />
+      <circle cx="45" cy="74.5" r="1.9" fill="#ffffff" />
+      <circle cx="73" cy="74.5" r="1.9" fill="#ffffff" />
+
+      <!-- the desk edge it's hiding behind -->
+      <rect x="0" y="96" width="120" height="24" fill="url(#desk)" />
+      <rect x="0" y="96" width="120" height="1.6" fill="#8a6242" opacity="0.85" />
+    </svg>
+  </body>
+</html>

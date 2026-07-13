@@ -10,16 +10,81 @@
     <title>Desklings</title>
   </head>
   <body class="app">
-    <div class="badge">🔎</div>
+    <!-- The feed card is the ONLY thing most redditors will ever see of this game, so it
+         is not a loading screen — it is the advertisement. It used to be the template's
+         🔎 emoji, which broke the one rule the whole project is built on (everything is
+         authored — no stock art, no emoji, nothing that reads as slop).
+
+         Same deskling as brand/icon.html, peeking over the desk edge under the lamp. It
+         BLINKS, which is the cheapest possible way to say "this thing is alive and it is
+         hiding from you" before anyone has clicked anything. -->
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 120 108" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="lampGlow" cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0%" stop-color="#ffcf6b" stop-opacity="0.9" />
+            <stop offset="45%" stop-color="#ffb347" stop-opacity="0.3" />
+            <stop offset="100%" stop-color="#ffb347" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="deskEdge" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#6b4a30" />
+            <stop offset="100%" stop-color="#33221a" />
+          </linearGradient>
+          <linearGradient id="critterBody" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#6f5a86" />
+            <stop offset="100%" stop-color="#3a2d4b" />
+          </linearGradient>
+        </defs>
+
+        <!-- The glow must stay INSIDE the viewBox. In the icon the artwork fills the frame
+             so a clipped glow is invisible, but here the svg floats on the page background
+             and the clip showed as a hard rectangular seam. These are sized to fit. -->
+        <circle cx="87" cy="30" r="20" fill="url(#lampGlow)" />
+        <circle cx="33" cy="30" r="14" fill="url(#lampGlow)" opacity="0.55" />
+
+        <g stroke="#2a2036" stroke-width="3.2" stroke-linecap="round" fill="none">
+          <path d="M46 56 Q40 38 33 31" />
+          <path d="M74 56 Q80 38 87 31" />
+        </g>
+        <circle cx="33" cy="30" r="4.6" fill="#ffd98a" />
+        <circle cx="87" cy="30" r="4.6" fill="#ffd98a" />
+
+        <path d="M26 100 Q26 48 60 48 Q94 48 94 100 Z" fill="url(#critterBody)" />
+
+        <g class="eyes">
+          <ellipse cx="46" cy="76" rx="11" ry="12" fill="#f6efdd" />
+          <ellipse cx="74" cy="76" rx="11" ry="12" fill="#f6efdd" />
+          <circle cx="47.5" cy="78" r="5.4" fill="#1b1524" />
+          <circle cx="75.5" cy="78" r="5.4" fill="#1b1524" />
+          <circle cx="45" cy="74.5" r="1.9" fill="#fff" />
+          <circle cx="73" cy="74.5" r="1.9" fill="#fff" />
+        </g>
+
+        <rect x="0" y="94" width="120" height="14" fill="url(#deskEdge)" />
+        <rect x="0" y="94" width="120" height="1.4" fill="#8a6242" opacity="0.85" />
+      </svg>
+    </div>
+
     <div class="content">
       <h1 class="title" id="title">Desklings</h1>
       <p class="description" id="subtitle">
-        Something is hiding in the desk. Can you find today's critter?
+        Three critters are hiding on the desk today. Read the clue, dig through the clutter, and
+        catch them.
       </p>
+      <!-- The daily trio, in the game's own rarity colours. It states the stakes in one
+           glance: there are three, they are not equally easy, and they reset. -->
+      <ul class="tiers">
+        <li><i style="--pip: #b9ad97"></i>Common</li>
+        <li><i style="--pip: #6fc0ff"></i>Rare</li>
+        <li><i style="--pip: #ffb44a"></i>Legendary</li>
+      </ul>
     </div>
+
     <div>
       <button class="start-button" id="start-button">Search the desk</button>
+      <p class="foot">A new desk every day. Knock something off and it costs you.</p>
     </div>
+
     <script type="module" src="splash.ts" defer></script>
   </body>
 </html>
