@@ -11,7 +11,17 @@
     <div id="game-container"></div>
 
     <div id="ui">
-      <section id="intro" class="screen">
+      <!-- The boot gate. Every other screen starts hidden and stays hidden until the
+           daily state is fetched, the desk is built and a frame has actually rendered.
+           The intro used to ship VISIBLE with empty markup, so for the first moment of
+           every session you could see (and click) cards that had no handlers on them. -->
+      <section id="boot" class="screen">
+        <h1 class="logo">Desklings</h1>
+        <p class="boot-line">Waking the desk…</p>
+        <div class="boot-bar"><i></i></div>
+      </section>
+
+      <section id="intro" class="screen hidden">
         <p class="eyebrow">Tonight's hunt</p>
         <h1 class="logo">Desklings</h1>
         <p class="sub" id="intro-sub">Three desklings are hiding today.</p>
@@ -21,7 +31,9 @@
           <button id="practice-btn" class="ghost">Practice hunt (random)</button>
           <button id="dex-btn" class="ghost">Deskling index</button>
         </div>
-        <p class="foot" id="intro-foot">Pick a clue, then dig through the desk to find it.</p>
+        <!-- The mute button is gone from the corner, so `M` is the only sound control
+             there is — it has to be SAID somewhere or it doesn't exist. -->
+        <p class="foot" id="intro-foot">Pick a clue, then dig through the desk to find it. <span class="key-hint">M</span> mutes.</p>
       </section>
 
       <section id="dex" class="screen hidden">
@@ -54,8 +66,6 @@
       </section>
 
       <section id="journal" class="screen hidden"></section>
-
-      <button id="mute-btn" title="Toggle sound">🔊</button>
     </div>
 
     <script type="module" src="game.ts"></script>

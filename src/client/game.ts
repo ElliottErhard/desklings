@@ -1,7 +1,7 @@
 import { DeskGame } from './scene';
 import { createUI, JournalView } from './ui';
 import { fetchState, submitSolve } from './net';
-import { pickRandomSpecies, speciesById, Species } from './critters';
+import { pickRandomSpecies, randomClue, speciesById, Species } from './critters';
 import { DailyState } from '../shared/api';
 import { sfx } from './audio';
 
@@ -75,19 +75,28 @@ async function main(): Promise<void> {
     if (!coached) ui.showCoach();
   };
 
+  // The clue is no longer a pure function of the species — it's picked per day and
+  // deduped across the trio (see shared/daily.ts), so it travels WITH the hunt. The
+  // scene needs it for the sticky note and the monitor.
+  let currentClue = '';
+
   // Hunt one of the day's three targets.
   const onHunt = (speciesId: string) => {
     practice = false;
     current = speciesById(speciesId);
+    currentClue = state.targets.find((t) => t.speciesId === speciesId)?.clue ?? '';
     ui.startHud();
-    game.start(current);
+    game.start(current, currentClue);
     maybeCoach();
   };
   const beginPractice = () => {
     practice = true;
     current = pickRandomSpecies();
+    // A practice hunt is outside the daily, so it has nobody to share or dedupe a clue
+    // with — any line from the species' region is fair.
+    currentClue = randomClue(current);
     ui.startHud();
-    game.start(current);
+    game.start(current, currentClue);
     maybeCoach();
   };
   const backToDesk = () => ui.showIntro(state, onHunt, beginPractice);
@@ -121,7 +130,7 @@ async function main(): Promise<void> {
         ? null // no second chance
         : () => {
             ui.startHud();
-            game.start(sp, !practice); // daily retry keeps the clock running
+            game.start(sp, currentClue, !practice); // daily retry keeps the clock running
             maybeCoach();
           },
       backToDesk
@@ -130,7 +139,10 @@ async function main(): Promise<void> {
 
   async function handleCaught(sp: Species, moves: number, ms: number): Promise<void> {
     if (practice) {
-      ui.showJournal({ species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, beatPct: 0, avgMs: 0, playedCount: 0, best: null, newBest: false }, backToDesk);
+      ui.showJournal(
+        { species: sp, moves, ms, practice: true, collection: state.collection, streak: 0, streakAdvanced: false, beatPct: null, avgMs: 0, caughtCount: 0, best: null, newBest: false },
+        backToDesk
+      );
       return;
     }
     const prev = loadBest();
@@ -148,10 +160,10 @@ async function main(): Promise<void> {
     if (target) {
       target.done = true;
       target.moves = moves;
-    }
-    if (sp.rarity === 'Common') {
-      state.commonBeatPct = result.beatPct;
-      state.commonPlayedCount = result.playedCount;
+      // Every species has its own board now, so the intro card can show a real standing
+      // for any of the three — not just the Common.
+      target.beatPct = result.beatPct;
+      target.caughtCount = result.caughtCount;
     }
 
     const view: JournalView = {
@@ -161,9 +173,10 @@ async function main(): Promise<void> {
       practice: false,
       collection: state.collection,
       streak: result.streak,
+      streakAdvanced: result.streakAdvanced,
       beatPct: result.beatPct,
       avgMs: result.avgMs,
-      playedCount: result.playedCount,
+      caughtCount: result.caughtCount,
       best: newBest ? { moves, ms } : prev,
       newBest,
     };
@@ -178,14 +191,17 @@ async function main(): Promise<void> {
   }
 
   // Audio unlocks on the first gesture (autoplay policy); mute persists.
+  //
+  // The floating mute button is gone from the corner (it sat over the desk, which is the
+  // whole game), so `M` is the ONLY sound control — the intro footer says so, because a
+  // control nobody can find is not a control.
   window.addEventListener('pointerdown', () => sfx.unlock(), { passive: true });
-  const muteBtn = document.getElementById('mute-btn');
-  if (muteBtn) {
-    muteBtn.textContent = sfx.muted ? '🔇' : '🔊';
-    muteBtn.onclick = () => {
-      muteBtn.textContent = sfx.toggleMute() ? '🔇' : '🔊';
-    };
-  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'm' && e.key !== 'M') return;
+    sfx.unlock();
+    ui.setStatus(sfx.toggleMute() ? 'Sound off' : 'Sound on');
+    window.setTimeout(() => ui.setStatus(''), 1200);
+  });
 
   window.addEventListener('resize', () => game.resize());
   game.resize();
@@ -204,6 +220,13 @@ async function main(): Promise<void> {
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
+
+  // Only NOW does the intro appear. The desk is built, the state is in, and the first
+  // frame is on screen — so the cards the player sees are the real, wired ones.
+  //
+  // This is the bug the boot screen exists for: #intro used to ship visible with empty
+  // markup, so the opening moment of every session showed dead UI you could click.
+  requestAnimationFrame(() => ui.ready());
 }
 
 if (document.readyState === 'loading') {

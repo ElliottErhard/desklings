@@ -4,6 +4,30 @@ A cozy hidden-critter game for Reddit's **Games with a Hook** hackathon (Devpost
 deadline **Jul 15 2026**). Built on the official Reddit Devvit Web template, but
 the game is **three.js** (real 3D), not Phaser.
 
+## Daily-post + polish pass (2026-07-13) — spec in docs/superpowers/specs/
+Twelve changes; the load-bearing rules each landed with are in their own sections below.
+The headlines:
+- **The post is a DOOR, not a snapshot.** A `scheduler` cron (`0 0 * * *` in devvit.json →
+  `/internal/scheduler/daily-post`) posts a fresh hunt daily, but **every post, old or new,
+  opens TODAY's trio** — the game seeds off the current UTC date, never off the post. So
+  there is no per-post state, no archive, and no stale post in the feed pointing at a day
+  that's over. `posted:{day}` in Redis guards against a double-fired task spamming the sub.
+- **"Come back tomorrow" is banned copy.** The reset is UTC midnight — 7pm CDT — so
+  "tomorrow" is wrong for most of the player's day. Every screen counts down to the real
+  reset instead (`msUntilNextDay` → `untilReset()` in ui.ts, re-rendered once a second by a
+  single shared `countdown()` timer that every screen change cancels).
+- **The clocks are 120 / 90 / 60** (Common/Rare/Legendary) and the size ramp is UNCHANGED
+  (0.46 / 0.40 / 0.34). The user chose the full difficulty stack deliberately, knowing a
+  60-second one-shot Legendary with no hint means most players never fill that row. **If
+  playtesting says it's too brutal, raise `Legendary.scale` before you touch the clock.**
+- **The hint pin is GONE** and must not come back as an anti-frustration feature. See the
+  countdown section.
+- **The boot gate.** `#intro` used to ship visible with empty markup, so the first moment of
+  every session showed dead, clickable cards. Everything starts hidden behind `#boot`; the
+  intro is revealed only by `ui.ready()`, after the state is in, the desk is built and a
+  frame has rendered. `showIntro` can populate the intro WITHOUT showing it (the `booted`
+  flag) — that's what keeps the gate shut.
+
 ## The seeking loop (2026-07-12 rework) — spec in docs/superpowers/specs/
 The old hunt was a **lookup, not a search**: the clue named a Category, each
 Category held only 2-3 hiding props, so a hunt resolved in ~2 moves — while the
@@ -17,6 +41,20 @@ built on. The rework:
   Categories are now flavour only. Spoiler-proof as before: the region is a fixed
   species property (`haunt`) so the daily clue is shared, while the exact spot is
   per-player random, landing in-region ~84% of the time.
+- **The clue SET (2026-07-13):** 8 lines per region in `CLUES`, written against landmarks
+  that are actually in the room — the **window/moon is off-LEFT** (x −9.5), the **monitor is
+  the MIDDLE**, the **lamp is RIGHT** (x 5.9). A clue nudges ("Something crossed the cold
+  light from the window"), it never points ("It's on the left"). **If you move the window or
+  the lamp, the entire clue set silently starts lying** — the wording is the only thing
+  mapping a line to a region.
+  - **Two of the day's three species can share a `haunt`.** With one line per region they
+    printed the IDENTICAL sentence on two cards of the same intro — measured at **303 of 400
+    days (~76%)**. `dailyClues(day)` seeds per day+species and **dedupes across the trio**;
+    it returns clues in `dailyTrio(day)` order and is the ONLY correct way to get a daily
+    clue. `randomClue(sp)` is for practice hunts, which share with nobody.
+  - Because a clue is no longer a pure function of the species, **`DeskGame.start(species,
+    clue, carryClock)` takes it as an argument**. Don't reintroduce a `clueFor(sp)` call in
+    the scene — it would re-derive a line that ignores the day and the dedupe.
 - **Camouflage:** the critter blends `CAMO_MIX` toward the colour of the prop it
   hides on (`Prop.tint`). Eyes/glints stay emissive — that's why lamp-off is a real
   tool. **`CAMO_MIX` is the cheapest difficulty dial; turn it down first.**
@@ -29,20 +67,36 @@ built on. The rework:
   a spot hidden head-on can otherwise be revealed by sweeping the mouse, i.e. found
   with zero rummaging. If you change the roam multipliers in `update()`, change the
   matching offsets in `isOccluded` or this check silently stops meaning anything.
-- **Ranked on TIME, never on moves** (restored 2026-07-12 after a brief no-leaderboard
-  iteration). `api.ts` `zAdd`s the `day:*` sorted set with `score: payload.timeMs`, so
-  rank 0 = fastest and `pctBeaten()` reports who you beat; `sum:*` accumulates times for
-  the field average. **Never score this on moves again** — that was the original bug: it
-  crowned whoever touched the desk LEAST, i.e. told the player not to use the physics the
-  whole game is built on. The same trap had also crept into the personal best (it compared
-  moves first) — **the PB is now beaten on time too** (`game.ts`). `moves` survives only as
-  flavour (`ratingFor`, an explicitly non-ranking title).
-  Community stats are read AFTER the `zAdd` so the hunter is counted in their own field, and
-  only the **Common** hunt is ranked. With a field of one there is nobody to beat, so the
-  journal says "You're the first hunter on the desk today" instead of claiming a percentile —
-  and the **offline localStorage fallback always takes that branch** (`SOLO` in net.ts), because
-  a local preview has no field. Don't re-fake a percentile there; the old fallback derived one
-  from moves.
+- **Ranked on TIME, never on moves.** **Never score this on moves again** — that was the
+  original bug: it crowned whoever touched the desk LEAST, i.e. told the player not to use
+  the physics the whole game is built on. The same trap had also crept into the personal
+  best (it compared moves first) — **the PB is beaten on time too** (`game.ts`). `moves`
+  survives only as flavour (`ratingFor`, an explicitly non-ranking title).
+
+### The percentile, and the four rules that keep it honest (2026-07-13)
+**Every species has its OWN board**: `day:{date}:{speciesId}` (zAdd `score: timeMs`) +
+`sum:{date}:{speciesId}`, via `standing()` in api.ts. A Rare catch gets a real readout now,
+not just the Common. The feature is only worth anything if the number is TRUE, so:
+1. **The field is the hunters who CAUGHT it** — the board only ever holds catches (a lost
+   hunt returns before the `zAdd`). The copy therefore says "of the N hunters who caught
+   today's Ember", NOT "of today's hunters", which would quietly exclude everyone who
+   failed and inflate what the number means.
+2. **A field of one has nobody to beat.** `pctBeaten` returns **null**, not 100, and the UI
+   prints "You're the first hunter to catch it today." Never render a percentile from a null.
+3. **The offline localStorage fallback reports no percentile at all** (`SOLO` in net.ts,
+   `beatPct: null`). A local preview has no field. Don't re-fake it — the old fallback
+   derived a percentile from MOVES, i.e. invented a fact about other people.
+4. **Standings are read AFTER the `zAdd`**, so the hunter is counted in their own field.
+Also: `/solve` clamps `timeMs` to [1s, 1h]. It's a sanity floor, not anti-cheat — but a
+board that can be topped with `timeMs: 0` makes the percentile worthless, and the
+percentile is the feature.
+
+### The streak (2026-07-13)
+Advances on the **first catch of ANY species that day** — not just the Common. Guarded on
+`streak.lastDay !== day`, so catching all three still only ever moves it **by one**, and an
+escape never moves it. `SolveResult.streakAdvanced` exists so the journal only celebrates
+(+1, `sfx.streakUp`) on the catch that ACTUALLY moved it; catches two and three report the
+streak flat. Mirrored in `net.ts` (`lastCommonDay` → `lastDay`, old saves still read).
 - **Lives = 3** (`START_LIVES`). Briefly 5 (a crowded desk sheds props off the edge
   more often), set back to 3 by the user 2026-07-12. The HUD renders `max` hearts —
   don't hardcode it again. If playtesting shows the desk is shedding props faster
@@ -120,7 +174,23 @@ strength/threshold in the constructor, `toneMappingExposure`, lamp bulb
 - **Audio** (`audio.ts`): all WebAudio-synthesized (no files). Grab rustle,
   velocity-scaled `knock` wired to cannon `collide` events (>1.6 m/s, 80ms
   throttle), catch arpeggio, lose stings, quiet ambient hum. Unlocks on first
-  pointerdown; mute button `#mute-btn` persists in localStorage.
+  pointerdown; mute persists in localStorage.
+  **Updated 2026-07-13:**
+  - New one-shots: `select` (intro card), `huntStart`, `tick(left)` (last 10s),
+    `timeout` (**deliberately NOT `fail()`** — running the clock out and wrecking the desk
+    are different mistakes, and the lose screen names which; the audio must not blur what
+    the copy separates), `reveal`, `streakUp`, `newBest`, `page` (index).
+    `streakUp`/`newBest` fire **only when they're true** — a reward sound for something that
+    didn't happen is how a game teaches players to distrust it.
+  - **Music** (`startMusic`): generative late-night bed on its own `musicGain` bus — a
+    four-chord minor-7th pad, sparse pentatonic bells, brushed pulse, scheduled a bar ahead
+    so it never loops audibly and needs no asset. `MUSIC_LEVEL` is deliberately LOW (0.14):
+    the game's whole sensory job is letting you hear a knock and spot a critter.
+  - **THERE IS NO ON-SCREEN MUTE.** `#mute-btn` was removed at the user's request (it
+    floated over the desk, which is the game). **`M` is the only sound control** — hence the
+    `M mutes.` line in the intro footer; a control nobody can find is not a control.
+    **Known, accepted cost: Reddit mobile has no way to mute at all.** That is why the music
+    default has to stay unobtrusive. Don't raise `MUSIC_LEVEL` casually.
 - **Rating + PB**: `ratingFor(moves)` in ui.ts (Eagle-eyed ≤5 / Sharp ≤12 /
   Thorough ≤22 / Demolition crew) — a flavour title, NOT a ranking. PB stored as
   `"moves|ms"` string in localStorage (`desklings-best`, no JSON casts) — daily
@@ -215,6 +285,14 @@ shoved, and can be knocked/dragged off the desk. Design:
   A jar at (1.9, −2.6) was 0.92 tall and its top corner sat *inside* the housing volume;
   it always clipped visually, and the new collider shoved it out on step 1. Moved to
   z=−2.9. **Audit tall props against the housing box if you move anything back there.**
+- **The pen holder has TWO colliders** (2026-07-13): the cup, AND a slim cylinder over the
+  bundle of pencils. The cup used to be the whole hitbox, so the pencils — 1.2 units of
+  geometry standing straight out of it — were decoration that every prop phased straight
+  through. The bundle collider tops out around y≈1.5, **above `MAX_CARRY_Y`**, so
+  `supportHeight()` still ignores it: props collide with the pencils, but nobody starts
+  stacking books on the pencil tips. `hx/hy/hz` stay the CUP's footprint — same rule as the
+  monitor's screen housing (they're the body-centring bookkeeping; changing them offsets the
+  whole prop). Verified after the change: desk settles to maxDrift 0.06, zero moving bodies.
 - **The desk mat is a REAL static collider** (`MAT_TOP`), not paint on the desk — paper
   slid straight through it before. Props on it spawn on top of it, and `touchesMat()`
   tests the prop's **FOOTPRINT, not its centre**: the sheet pile's centre is off the mat
@@ -359,9 +437,19 @@ playable; it just must not be free.
 **The HUD timer counts DOWN** (`setTimer` takes time REMAINING) and goes `.urgent` under
 15s. A count-up timer is a stopwatch; a count-down timer is a threat.
 
-**`DIFF.limit` (90/120/150s) is the #1 tuning knob and the numbers are GUESSES** until
-someone plays a real hunt on a real device. Too tight and a fair search becomes a
-coin-flip; too loose and the countdown is decoration. `hint` must stay well under `limit`.
+**`DIFF.limit` is 120 / 90 / 60s** (Common/Rare/Legendary) — the clock RAMPS DOWN as the
+tier goes up, while the critter also gets smaller. Still the #1 tuning knob. If a fair
+search turns into a coin-flip, **raise `Legendary.scale` before you touch the clock.**
+
+**THE HINT PIN IS GONE, AND MUST NOT COME BACK (2026-07-13).** A gold pin used to float in
+over the critter partway through each hunt as "anti-frustration". It quietly cancelled the
+countdown: if the game eventually shows you where it is, running out of time costs nothing
+and the timer is decoration. `DIFF.hint`/`hintDelay`/`maybeHint` are deleted. `markCritter`
+survives ONLY for `revealDefeat` — showing you the spot AFTER you have lost is teaching;
+showing you it DURING is solving the puzzle for the player.
+The anti-frustration channel is now **audio**: the music ducks under 15s (`sfx.setUrgent`)
+and the clock ticks once a second over the last 10 (`sfx.tick`, `TICK_FROM`). That tells you
+you're running out WITHOUT telling you where to look, which is the trade the pin got wrong.
 
 Retrying used to reset the clock, the moves AND the hearts, so **wrecking the desk cost
 literally nothing** and the hearts were decoration. Fixed by splitting the two layers:
@@ -407,10 +495,14 @@ desk carries its own `text-shadow`.
   clearest statement of the retention loop. All **15** species grouped by tier; caught
   ones show a **CSS portrait** built from the species' own `color`/`shade` (the same
   pair the 3D critter uses) plus name + blurb, unfound ones stay `?` silhouettes.
-  **Today's trio is badged "On the desk today"** — that badge is the whole argument: an
-  empty slot isn't a grind, it's "not on the desk today, but three others are right
-  now, and three different ones tomorrow." The footer says how many are still hiding
-  and that a new three surface tomorrow. It owns its own Back button and re-shows the
+  **Today's trio is badged, in THREE states** (`TodayState`, 2026-07-13): `open` = "On the
+  desk today" (the only actionable one, so the only one allowed to glow), `caught` = "Caught
+  today", `missed` = "Got away today" (a one-shot that escaped — dimmed, with a countdown to
+  when it's back). The badge used to say "On the desk today" for all three regardless of
+  outcome, so a species that had already got away still advertised itself as available.
+  **A badge is only useful if it tells you what you can still act on** — which needs the full
+  `Target[]`, not just the ids. The footer says how many are still hiding and counts down to
+  the new trio. It owns its own Back button and re-shows the
   stored intro, so `showIntro`'s signature didn't have to widen.
 - **The index PAUSES the desk** (`DeskGame.paused`, raised via `ui.onPause`). It's the
   only screen that scrolls, and the scroll was badly janky: the scene kept stepping 40+

@@ -1,10 +1,24 @@
-import { RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
-import { DailyState } from '../shared/api';
+import { msUntilNextDay, RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
+import { DailyState, Target } from '../shared/api';
+import { sfx } from './audio';
 import type { LoseReason } from './scene';
 
 function fmt(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
+}
+
+// "Come back tomorrow" was never true for most of the day: the trio rolls over at UTC
+// MIDNIGHT, which is early evening in the Americas. A player who finishes at 9pm local
+// and is told "tomorrow" will wait fourteen hours for something that already happened.
+// So we count down to the actual reset instead, everywhere that used to say tomorrow.
+function untilReset(): string {
+  const ms = msUntilNextDay();
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  if (h > 0) return `${h}h ${m}m`;
+  const s = Math.floor((ms % 60000) / 1000);
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
 function movesLabel(n: number): string {
@@ -34,9 +48,16 @@ export type JournalView = {
   practice: boolean;
   collection: string[];
   streak: number;
-  beatPct: number;
+  // True only when THIS catch moved the streak. The streak advances on the first catch of
+  // any species that day, so catches two and three must not claim the credit.
+  streakAdvanced: boolean;
+  // Your standing on THIS species' board. null = there is nobody to rank you against
+  // (you're the first, or you're offline). Never render a percentile from a null.
+  beatPct: number | null;
   avgMs: number;
-  playedCount: number;
+  // The number of hunters who CAUGHT this species today — the board holds catches only.
+  // The copy says "who caught it" and means it; it is not the number who tried.
+  caughtCount: number;
   best: { moves: number; ms: number } | null;
   newBest: boolean;
 };
@@ -53,6 +74,10 @@ export function ratingFor(moves: number): string {
 }
 
 export type UI = {
+  // Called once the desk is built, the state is in and a frame has rendered. Until then
+  // the boot screen holds — the intro used to be on screen and clickable while it was
+  // still empty.
+  ready: () => void;
   showIntro: (state: DailyState, onHunt: (speciesId: string) => void, onPractice: () => void) => void;
   // No clue arg: the clue is diegetic — it lives on the monitor's sticky note
   // (scene.drawSticky), and a HUD copy was just the same sentence twice.
@@ -90,24 +115,55 @@ function critterArt(s: Species): string {
 // the desk today — but three of them are, right now, and three different ones will be
 // tomorrow." A player who opens this should be able to see, at a glance, both what
 // they can catch in the next five minutes and why they'd want to come back.
-function dexGrid(collection: string[], todayIds: string[]): string {
+// What today did to a species, as far as the index is concerned. The badge used to say
+// "On the desk today" for all three of the day's species no matter what had happened to
+// them — so one that had already ESCAPED still advertised itself as available, and one
+// you'd already caught still read as an outstanding task. The badge is only useful if it
+// tells you what you can still act on.
+type TodayState = 'none' | 'open' | 'caught' | 'missed';
+
+function todayStateOf(s: Species, targets: Target[]): TodayState {
+  const t = targets.find((x) => x.speciesId === s.id);
+  if (!t) return 'none';
+  if (t.failed) return 'missed';
+  if (t.done) return 'caught';
+  return 'open';
+}
+
+const BADGE: Record<TodayState, string> = {
+  none: '',
+  open: 'On the desk today',
+  caught: 'Caught today',
+  missed: 'Got away today',
+};
+
+function dexGrid(collection: string[], targets: Target[]): string {
   return TIERS.map((tier) => {
     const pool = SPECIES.filter((s) => s.rarity === tier);
     const got = pool.filter((s) => collection.includes(s.id)).length;
     const cards = pool
       .map((s) => {
         const found = collection.includes(s.id);
-        const today = todayIds.includes(s.id);
-        const badge = today ? '<div class="dex-badge">On the desk today</div>' : '';
+        const today = todayStateOf(s, targets);
+        const badge = today === 'none' ? '' : `<div class="dex-badge ${today}">${BADGE[today]}</div>`;
         if (!found) {
-          return `<div class="dex-card locked ${today ? 'today' : ''}">
+          // An unfound species that got away today is the one case that needs a real
+          // sentence: it is neither "hiding right now" (it isn't — it's gone) nor a
+          // generic blank. It is a near miss with a date on it.
+          const blurb =
+            today === 'missed'
+              ? `It slipped away today. Back on the desk in ${untilReset()}.`
+              : today === 'open'
+                ? 'Hiding on your desk right now.'
+                : 'Not found yet.';
+          return `<div class="dex-card locked ${today}">
               ${badge}
               <div class="critter locked">?</div>
               <div class="dex-name">???</div>
-              <div class="dex-blurb">${today ? 'Hiding on your desk right now.' : 'Not found yet.'}</div>
+              <div class="dex-blurb">${blurb}</div>
             </div>`;
         }
-        return `<div class="dex-card ${today ? 'today' : ''}" style="--rc:${RARITY_HEX[s.rarity]}">
+        return `<div class="dex-card ${today}" style="--rc:${RARITY_HEX[s.rarity]}">
             ${badge}
             ${critterArt(s)}
             <div class="dex-name">${s.name}</div>
@@ -136,6 +192,7 @@ function dexRow(collection: string[]): string {
 }
 
 export function createUI(): UI {
+  const boot = el('boot');
   const intro = el('intro');
   const hud = el('hud');
   const journal = el('journal');
@@ -169,18 +226,41 @@ export function createUI(): UI {
   // widening showIntro's signature: remember the last intro and re-show it on Back.
   let lastIntro: (() => void) | null = null;
   let currentCollection: string[] = [];
-  let currentTargets: string[] = [];
+  let currentTargets: Target[] = [];
+  // The reset countdown re-renders once a second while a screen that shows it is up.
+  // One timer, cancelled on every screen change, so two screens can never both own it.
+  let resetTimer: number | null = null;
+  const stopCountdown = (): void => {
+    if (resetTimer !== null) window.clearInterval(resetTimer);
+    resetTimer = null;
+  };
+  const countdown = (render: () => void): void => {
+    stopCountdown();
+    render();
+    resetTimer = window.setInterval(render, 1000);
+  };
+
+  // The boot screen OWNS the display until ready() is called. showIntro runs before that
+  // (game.ts populates the intro while the desk is still warming up), so it must be able
+  // to fill the intro in WITHOUT revealing it — otherwise the gate it's supposed to be
+  // behind opens early and we're back to the bug.
+  let booted = false;
 
   const api: UI = {
     onPause: () => {},
+    ready() {
+      booted = true;
+      hide(boot);
+      show(intro);
+    },
     showIntro(state, onHunt, onPractice) {
       hide(hud);
       hide(journal);
       hide(lose);
       hide(dex);
-      show(intro);
+      if (booted) show(intro);
       currentCollection = state.collection;
-      currentTargets = state.targets.map((t) => t.speciesId);
+      currentTargets = state.targets;
       lastIntro = () => api.showIntro(state, onHunt, onPractice);
       // `done` covers escaped too, so it can't stand in for "caught" — telling someone
       // they caught all three when one got away is just wrong.
@@ -188,11 +268,15 @@ export function createUI(): UI {
       const escaped = state.targets.filter((t) => t.failed).length;
       const allSettled = settled === state.targets.length;
       introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
-      introSub.textContent = !allSettled
-        ? 'Three desklings are hiding today. One of each rarity.'
-        : escaped > 0
-          ? `Today's desk is settled — ${escaped === 1 ? 'one got away' : `${escaped} got away`}. A new trio surfaces tomorrow.`
-          : "You've caught all three today — come back tomorrow!";
+      // The day is over when it's over, and the player deserves to know exactly when that
+      // is. A live countdown, not "tomorrow" — see untilReset().
+      countdown(() => {
+        introSub.textContent = !allSettled
+          ? 'Three desklings are hiding today. One of each rarity.'
+          : escaped > 0
+            ? `Today's desk is settled — ${escaped === 1 ? 'one got away' : `${escaped} got away`}. A new trio surfaces in ${untilReset()}.`
+            : `You've caught all three today. A new trio surfaces in ${untilReset()}.`;
+      });
 
       introTargets.innerHTML = state.targets
         .map((t) => {
@@ -204,15 +288,23 @@ export function createUI(): UI {
             return `<div class="card escaped">
                 <div class="card-tier">${t.rarity}</div>
                 <div class="card-name">${sp.name}</div>
-                <div class="card-state escaped">It got away · back tomorrow</div>
+                <div class="card-state escaped">It got away · back in ${untilReset()}</div>
               </div>`;
           }
           if (t.done) {
             const sp = speciesById(t.speciesId);
+            // A caught species is the one place the day's standing belongs on the intro:
+            // it's the only honest moment to show it, and the field is people who CAUGHT
+            // it (the board holds catches only), so that's what it says.
+            const stand =
+              t.beatPct !== null && t.caughtCount >= 2
+                ? `<div class="card-rank">Faster than ${t.beatPct}% of the ${t.caughtCount} who caught it</div>`
+                : '';
             return `<div class="card done" style="--rc:${col}">
                 <div class="card-tier">${t.rarity}</div>
                 <div class="card-name">${sp.name}</div>
                 <div class="card-state">✓ Caught${t.moves !== null ? ` · ${movesLabel(t.moves)}` : ''}</div>
+                ${stand}
               </div>`;
           }
           return `<button class="card" data-id="${t.speciesId}" style="--rc:${col}">
@@ -223,16 +315,23 @@ export function createUI(): UI {
         })
         .join('');
       introTargets.querySelectorAll<HTMLElement>('button.card').forEach((btn) => {
-        btn.onclick = () => onHunt(btn.dataset.id!);
+        btn.onclick = () => {
+          sfx.select();
+          onHunt(btn.dataset.id!);
+        };
       });
 
       // Named for what it does, and honest about what it doesn't: a practice hunt is a
       // free reshuffle of the desk, but it never touches the index or the streak.
       practiceBtn.textContent = 'Practice hunt';
       practiceBtn.title = "A random deskling, for fun — doesn't count toward your index or streak.";
-      practiceBtn.onclick = () => onPractice();
+      practiceBtn.onclick = () => {
+        sfx.select();
+        onPractice();
+      };
     },
     startHud() {
+      stopCountdown(); // no screen with a countdown on it is visible during a hunt
       hide(intro);
       hide(journal);
       hide(lose);
@@ -265,25 +364,34 @@ export function createUI(): UI {
       }
     },
     showJournal(view, onAgain) {
+      stopCountdown();
       hide(hud);
       hide(lose);
       const sp = view.species;
-      const isCommon = sp.rarity === 'Common';
-      // Only the Common hunt is ranked, and it is ranked on TIME — never on moves,
-      // which would tell the player not to rummage (the whole game). With a field of
-      // one there is nobody to beat, so say so rather than claiming a percentile.
-      const rank =
-        view.playedCount < 2
-          ? `<div class="community">You're the first hunter on the desk today.</div>`
-          : `<div class="community">Faster than <b>${view.beatPct}%</b> of today's ${view.playedCount} hunters · average ${fmt(view.avgMs)}</div>`;
+      // EVERY species is ranked now — on its own board, on TIME, never on moves (moves
+      // would tell the player not to rummage, which is the whole game).
+      //
+      // The honesty rules, all of which the copy has to keep:
+      //   - the field is the hunters who CAUGHT it, because the board only holds catches.
+      //     "of today's hunters" would silently exclude everyone who failed and inflate
+      //     what the number means.
+      //   - a field of one has nobody to beat: say so, don't print "faster than 100%".
+      //   - beatPct is null offline. Never derive a percentile from a null.
+      const ranked = view.beatPct !== null && view.caughtCount >= 2;
+      const rank = ranked
+        ? `<div class="community">Faster than <b>${view.beatPct}%</b> of the ${view.caughtCount} hunters who caught today's ${sp.name} · average ${fmt(view.avgMs)}</div>`
+        : `<div class="community">You're the first hunter to catch it today.</div>`;
+      // The streak advances on the first catch of ANY species today, so only the catch
+      // that actually moved it gets to celebrate; the other two report it, flat.
+      const streakLine = view.streakAdvanced
+        ? `<div class="streak-big">🔥 ${view.streak}-day streak <span class="streak-up">+1</span></div>`
+        : `<div class="streak-big muted">🔥 ${view.streak}-day streak</div>`;
       // Practice catches have never been written to the index (game.ts returns before
       // submitSolve) — the game just never said so, which reads as a bug when the Dex
       // doesn't move. Say it plainly, on the screen where they'd expect the credit.
       const community = view.practice
         ? `<div class="community muted">Practice catch — only the daily trio is added to your index.</div>`
-        : isCommon
-          ? `<div class="streak-big">🔥 ${view.streak}-day streak</div>${rank}`
-          : `<div class="community">A <b style="color:${RARITY_HEX[sp.rarity]}">${sp.rarity.toLowerCase()}</b> catch — into the Dex it goes.</div>`;
+        : `${streakLine}${rank}`;
       const rating = ratingFor(view.moves);
       const bestLine = view.practice
         ? ''
@@ -292,7 +400,7 @@ export function createUI(): UI {
           : view.best
             ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
             : '';
-      const beatLine = !view.practice && isCommon && view.playedCount >= 2 ? ` Faster than ${view.beatPct}% of today's hunters.` : '';
+      const beatLine = !view.practice && ranked ? ` Faster than ${view.beatPct}% of the hunters who caught it.` : '';
       const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.${beatLine}`;
       const footer = view.practice
         ? `<button id="again-btn">Back to the desk</button>`
@@ -314,6 +422,11 @@ export function createUI(): UI {
         </div>`;
       show(journal);
 
+      // Layered on top of the catch chime, and only when they're TRUE — a reward sound
+      // for something that didn't happen is how a game teaches players to distrust it.
+      if (view.streakAdvanced) window.setTimeout(() => sfx.streakUp(), 260);
+      if (view.newBest) window.setTimeout(() => sfx.newBest(), 520);
+
       el<HTMLButtonElement>('again-btn').onclick = () => onAgain();
       coach.classList.remove('on');
       const shareBtn = document.getElementById('share-btn') as HTMLButtonElement | null;
@@ -325,6 +438,7 @@ export function createUI(): UI {
       }
     },
     showLose(species, reason, onRetry, onBack) {
+      stopCountdown();
       hide(hud);
       hide(intro);
       hide(journal);
@@ -349,15 +463,22 @@ export function createUI(): UI {
         retryBtn.onclick = () => onRetry();
         // Be explicit that the retry is not free — and name the right cost for the right
         // failure. A timeout wasn't a wrecked desk, and saying so is just wrong.
+        //
+        // Don't name the length of the fresh clock here. It differs per tier now
+        // (120/90/60), and the old copy hardcoded "a fresh minute and a half" — which was
+        // already only true for one of the three.
         loseHint.innerHTML =
           reason === 'timeout'
-            ? 'You get a fresh minute and a half, and it re-hides somewhere new — but <b>your total time keeps climbing</b>, so this one is costing you the board.'
+            ? 'You get the full clock back and it re-hides somewhere new — but <b>your total time keeps climbing</b>, so this one is costing you the board.'
             : 'It re-hides somewhere new, with the hearts restored — but <b>your total time keeps climbing</b>, so a wrecked desk costs you the board.';
       } else {
         // One shot a day. No retry button at all — offering one you can't use is worse
-        // than not offering it.
+        // than not offering it. And "tomorrow" is a countdown, not a word: the desk resets
+        // at UTC midnight, which for most players is this evening.
         retryBtn.classList.add('hidden');
-        loseHint.innerHTML = `A <b>${species.rarity.toLowerCase()}</b> deskling only surfaces once a day. It's gone until tomorrow.`;
+        countdown(() => {
+          loseHint.innerHTML = `A <b>${species.rarity.toLowerCase()}</b> deskling only surfaces once a day. A new trio surfaces in <b>${untilReset()}</b>.`;
+        });
       }
       el<HTMLButtonElement>('lose-back').onclick = () => onBack();
     },
@@ -383,6 +504,7 @@ export function createUI(): UI {
 
   // Wired after `api` exists so they can raise onPause, which game.ts owns.
   dexBtn.onclick = () => {
+    sfx.page();
     hide(intro);
     show(dex);
     dex.scrollTop = 0;
@@ -391,13 +513,17 @@ export function createUI(): UI {
     dexCount.textContent = `${currentCollection.length} of ${SPECIES.length} desklings found`;
     dexBody.innerHTML = dexGrid(currentCollection, currentTargets);
     // The index is only ever filled by the DAILY trio, so the honest thing to tell a
-    // player staring at empty slots is when they can next act on them.
-    dexFoot.textContent =
-      left === 0
-        ? 'Every deskling on the desk, found. Nothing left hiding — but the trio still rotates each day.'
-        : `Only the daily trio can be added to the index — practice hunts don't count. ${left} still hiding; a new three surface tomorrow.`;
+    // player staring at empty slots is when they can next act on them — to the minute.
+    countdown(() => {
+      dexFoot.textContent =
+        left === 0
+          ? `Every deskling on the desk, found. Nothing left hiding — but a new trio surfaces in ${untilReset()}.`
+          : `Only the daily trio can be added to the index — practice hunts don't count. ${left} still hiding; a new three surface in ${untilReset()}.`;
+    });
   };
   el<HTMLButtonElement>('dex-back').onclick = () => {
+    sfx.page();
+    stopCountdown();
     hide(dex);
     api.onPause(false);
     if (lastIntro) lastIntro();

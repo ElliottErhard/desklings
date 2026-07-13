@@ -1,5 +1,5 @@
 import { DailyState, SolvePayload, SolveResult, Target } from '../shared/api';
-import { clueFor, dailyTrio, dayKey, speciesById } from '../shared/daily';
+import { dailyClues, dailyTrio, dayKey, speciesById } from '../shared/daily';
 
 // Talks to the Devvit server when running inside Reddit; falls back to
 // localStorage so the game is fully playable in a plain local preview too.
@@ -32,10 +32,14 @@ export async function submitSolve(payload: SolvePayload): Promise<SolveResult> {
 
 // `done` maps speciesId -> moves for `doneDay` only; it resets each new day. `failed`
 // lists the species that ESCAPED today (a one-shot Rare/Legendary whose hunt was lost):
-// settled for the day, but credited nothing. Kept as a separate list rather than
-// changing `done`'s shape, so saves written before this existed still load.
+// settled for the day, but credited nothing.
+//
+// `lastDay` is the day the streak last advanced. It used to be `lastCommonDay` (the
+// streak only moved on the Common); saves written then are still read, so an existing
+// streak survives the change instead of silently resetting to zero.
 type LocalSave = {
-  lastCommonDay: string;
+  lastDay: string;
+  lastCommonDay?: string;
   streak: number;
   collection: string[];
   doneDay: string;
@@ -46,11 +50,15 @@ type LocalSave = {
 function load(): LocalSave {
   try {
     const raw = localStorage.getItem('desklings');
-    if (raw) return JSON.parse(raw) as LocalSave;
+    if (raw) {
+      const s = JSON.parse(raw) as LocalSave;
+      if (!s.lastDay && s.lastCommonDay) s.lastDay = s.lastCommonDay;
+      return s;
+    }
   } catch {
     /* ignore */
   }
-  return { lastCommonDay: '', streak: 0, collection: [], doneDay: '', done: {}, failed: [] };
+  return { lastDay: '', streak: 0, collection: [], doneDay: '', done: {}, failed: [] };
 }
 
 function save(s: LocalSave): void {
@@ -61,11 +69,12 @@ function save(s: LocalSave): void {
   }
 }
 
-// An offline preview has no field to rank against, so it reports none: playedCount
-// 1 (just you) and no percentile. The UI shows the "first hunter today" line for
-// that case. Don't fake a percentile here — the old fallback derived one from
-// MOVES, which is exactly the scoring the game moved away from.
-const SOLO = { beatPct: 0, avgMs: 0, playedCount: 1 };
+// An offline preview has no field to rank against, so it reports none: a caught count of
+// 1 (just you) and NO percentile. The UI shows the "first hunter today" line for that.
+//
+// Don't fake a percentile here. An older version of this derived one from MOVES, which
+// invented a number out of nothing and printed it as a fact about other people.
+const SOLO = { beatPct: null, avgMs: 0, caughtCount: 1 };
 
 // Today's done map, cleared if the stored one is from a previous day.
 function doneToday(s: LocalSave, day: string): Record<string, number> {
@@ -77,22 +86,21 @@ function localState(): DailyState {
   const s = load();
   const done = doneToday(s, day);
   const failed = s.doneDay === day ? (s.failed ?? []) : [];
-  const targets: Target[] = dailyTrio(day).map((sp) => ({
-    speciesId: sp.id,
-    rarity: sp.rarity,
-    clue: clueFor(sp),
-    done: sp.id in done,
-    failed: failed.includes(sp.id),
-    moves: sp.id in done ? done[sp.id]! : null,
-  }));
-  return {
-    day,
-    targets,
-    streak: s.streak,
-    collection: s.collection,
-    commonBeatPct: null,
-    commonPlayedCount: SOLO.playedCount,
-  };
+  const clues = dailyClues(day);
+  const targets: Target[] = dailyTrio(day).map((sp, i) => {
+    const caught = sp.id in done && !failed.includes(sp.id);
+    return {
+      speciesId: sp.id,
+      rarity: sp.rarity,
+      clue: clues[i] ?? '',
+      done: sp.id in done,
+      failed: failed.includes(sp.id),
+      moves: sp.id in done ? done[sp.id]! : null,
+      beatPct: null, // no field offline — never invent one
+      caughtCount: caught ? 1 : 0,
+    };
+  });
+  return { day, targets, streak: s.streak, collection: s.collection };
 }
 
 function localSolve(p: SolvePayload): SolveResult {
@@ -106,7 +114,7 @@ function localSolve(p: SolvePayload): SolveResult {
   }
   if (!s.failed) s.failed = [];
   if (p.speciesId in s.done) {
-    return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: true };
+    return { rarity: sp.rarity, streak: s.streak, streakAdvanced: false, collection: s.collection, ...SOLO, alreadyDone: true };
   }
   s.done[p.speciesId] = p.moves;
 
@@ -115,16 +123,20 @@ function localSolve(p: SolvePayload): SolveResult {
   if (p.caught === false) {
     s.failed.push(p.speciesId);
     save(s);
-    return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: false };
+    return { rarity: sp.rarity, streak: s.streak, streakAdvanced: false, collection: s.collection, ...SOLO, alreadyDone: false };
   }
 
   if (!s.collection.includes(p.speciesId)) s.collection.push(p.speciesId);
-  // Streak advances on the Common catch (the daily anchor).
-  if (sp.rarity === 'Common') {
+
+  // The streak advances on the first catch of ANY species today — mirrors the server.
+  // Guarded on `lastDay`, so catching all three still only moves it by one.
+  let streakAdvanced = false;
+  if (s.lastDay !== day) {
     const yesterday = dayKey(new Date(Date.now() - 86400000));
-    s.streak = s.lastCommonDay === yesterday ? s.streak + 1 : 1;
-    s.lastCommonDay = day;
+    s.streak = s.lastDay === yesterday ? s.streak + 1 : 1;
+    s.lastDay = day;
+    streakAdvanced = true;
   }
   save(s);
-  return { rarity: sp.rarity, streak: s.streak, collection: s.collection, ...SOLO, alreadyDone: false };
+  return { rarity: sp.rarity, streak: s.streak, streakAdvanced, collection: s.collection, ...SOLO, alreadyDone: false };
 }

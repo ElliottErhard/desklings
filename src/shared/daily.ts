@@ -63,20 +63,97 @@ export const RARITY_HEX: Record<Rarity, string> = {
   Legendary: '#ffb44a',
 };
 
-// Deliberately vague: a region, not an object. It should send you rummaging
-// through a corner of the desk, not point at the one green thing.
-export const CLUE: Record<Region, string> = {
-  left: 'Something shifted over in the clutter on the left.',
-  middle: "It's holed up in the mess in the middle, near the screen.",
-  right: 'You keep catching a rustle away to the right.',
+// The clues name the region OBLIQUELY, through landmarks that are actually in the
+// room, because a clue that says "left" is a lookup and a clue that says nothing is
+// noise. The room makes this fair:
+//
+//   left   = the moonlit WINDOW (x -9.5) — cold blue light, the sill, the draught
+//   middle = the MONITOR (centre) — its glow, the keyboard, the mat, the cables
+//   right  = the LAMP (x 5.9) — the warm pool, its shadow, the heat
+//
+// So every line is readable as a direction by a player who has looked at the scene,
+// and none of them points at an object. They HELP; they do not solve.
+//
+// There are eight per region because there are only three regions and three targets a
+// day: with one line per region, two same-region species printed the SAME SENTENCE on
+// the same intro screen. `dailyClues` also dedupes within the day, so that can't recur
+// even if two of the day's species share a haunt.
+export const CLUES: Record<Region, string[]> = {
+  left: [
+    'Something crossed the cold light from the window.',
+    'The draught off the sill keeps stirring, and not from the draught.',
+    'A shadow moved where the moonlight lands, then went very still.',
+    "Whatever it is, it's keeping out of the lamp's reach.",
+    'The blue side of the desk rustled twice while you were looking away.',
+    'It likes the chill. It has not come any nearer the warmth.',
+    'Out past the moonlit edge, something settled in and stopped moving.',
+    'You caught a glint in the window-light, low down, in the clutter.',
+  ],
+  middle: [
+    'The screen-glow flickered, and it was nothing to do with the screen.',
+    'Something is sitting in the monitor light and not casting the right shadow.',
+    'The cables shifted. Nobody touched the cables.',
+    'It went to ground right under your nose, where you never look.',
+    'Whatever moved, it moved in the mess you work over every day.',
+    'You heard it somewhere behind the keyboard, dead ahead.',
+    'The middle of the desk has gone suspiciously quiet.',
+    'It is hiding in the glare, which is the last place anyone checks.',
+  ],
+  right: [
+    "It's tucked somewhere in the lamp's warm pool.",
+    'Something moved through the warm side, close to the light.',
+    'A shadow stretched the wrong way where the lamp falls.',
+    'It went for the heat, the way they always do.',
+    'The far warm corner rustled, and the rustle stopped when you turned.',
+    'Look where the light is thickest — it is bolder than you think.',
+    "You'd swear the lamp's glow was interrupted for a second.",
+    'Something is sunning itself where the bulb still throws heat.',
+  ],
 };
 
 export function speciesById(id: string): Species {
   return SPECIES.find((s) => s.id === id) ?? SPECIES[0]!;
 }
 
-export function clueFor(sp: Species): string {
-  return CLUE[sp.haunt];
+// One clue per species, seeded on day+species so every player reads the same line —
+// and DEDUPED across the day's targets, which is the whole reason this isn't just an
+// indexed lookup. Two of the day's three species can share a `haunt`, and before this
+// they printed the identical sentence on two cards of the same intro.
+//
+// Returned in the same order as `dailyTrio(day)`.
+export function dailyClues(day: string): string[] {
+  const taken = new Set<string>();
+  return dailyTrio(day).map((sp) => {
+    const pool = CLUES[sp.haunt];
+    const rng = mulberry32(hashStr(`clue:${day}:${sp.id}`));
+    const start = Math.floor(rng() * pool.length);
+    // Walk the region's pool from a seeded start until we find a line nobody else has
+    // today. A region has 8 lines and a day has at most 3 targets, so this always finds
+    // one; the `?? ` is only there to keep the types honest.
+    for (let i = 0; i < pool.length; i++) {
+      const line = pool[(start + i) % pool.length]!;
+      if (!taken.has(line)) {
+        taken.add(line);
+        return line;
+      }
+    }
+    return pool[start] ?? '';
+  });
+}
+
+// For PRACTICE hunts, which are outside the daily and so have nobody to share a clue
+// with — any line from the species' region will do.
+export function randomClue(sp: Species): string {
+  const pool = CLUES[sp.haunt];
+  return pool[Math.floor(Math.random() * pool.length)]!;
+}
+
+// Milliseconds until the daily reset. The reset is UTC MIDNIGHT, which is 7pm CDT —
+// so "come back tomorrow" is not just vague, it's wrong for most of the day. Every
+// screen that used to say it now counts this down instead.
+export function msUntilNextDay(now: Date = new Date()): number {
+  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0);
+  return Math.max(0, next - now.getTime());
 }
 
 // UTC calendar day, e.g. "2026-07-10".

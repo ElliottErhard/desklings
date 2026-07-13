@@ -6,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { PAL } from './palette';
-import { Category, clueFor, Rarity, Region, Species } from './critters';
+import { Category, Rarity, Region, Species } from './critters';
 import { sfx } from './audio';
 
 type Ease = (t: number) => number;
@@ -135,19 +135,28 @@ const MAX_CARRY_Y = DESK_TOP + 1.05;
 // (the stack "won't come apart"). It also just feels better: the prop separates from
 // the desk when you take hold of it, and drops back when you let go.
 const GRAB_LIFT = 0.12;
-// Difficulty by tier: rarer critters are smaller and hint later — harder to spot.
-// `limit` is a HARD TIME LIMIT, per attempt — run it out and the deskling escapes.
-// `hint` is when the gold pin appears over it (anti-frustration), and must stay well
-// under `limit` or it's useless.
+// Difficulty by tier. `limit` is a HARD TIME LIMIT, per attempt — run it out and the
+// deskling escapes.
 //
-// THESE NUMBERS ARE THE #1 TUNING KNOB and they are guesses until someone plays a real
-// hunt on a real device. Too tight and a fair search becomes a coin-flip; too loose and
-// the countdown is decoration. Tune `limit` first, `hint` second.
-const DIFF: Record<Rarity, { scale: number; hint: number; limit: number }> = {
-  Common: { scale: 0.46, hint: 55, limit: 90 },
-  Rare: { scale: 0.4, hint: 75, limit: 120 },
-  Legendary: { scale: 0.34, hint: 95, limit: 150 },
+// The clock now RAMPS DOWN as the tier goes up (2min / 90s / 60s) while the critter also
+// gets smaller: a Legendary is 60 seconds, one shot a day, with no hint of any kind. That
+// is deliberate and it is brutal — the user chose the full stack knowing most players will
+// never fill the Legendary row of the index. If playtesting says it's TOO brutal, raise
+// `Legendary.scale` before you touch the clock; the clock is the feature.
+//
+// There is no `hint` field any more. A gold pin used to float in over the critter partway
+// through, which quietly cancelled the countdown: if the game eventually shows you where
+// it is, running out of time costs nothing and the timer is decoration. The pin now only
+// appears on the DEFEAT reveal (`revealDefeat`), i.e. after you have already lost.
+const DIFF: Record<Rarity, { scale: number; limit: number }> = {
+  Common: { scale: 0.46, limit: 120 },
+  Rare: { scale: 0.4, limit: 90 },
+  Legendary: { scale: 0.34, limit: 60 },
 };
+// The clock starts ticking audibly in the last 10s, and the music ducks under 15s so the
+// ticks cut through. That is the only warning left now the hint pin is gone.
+const TICK_FROM = 10;
+const URGENT_FROM = 15;
 // Below this y a prop has clearly left the desk (top at DESK_TOP) — count it as
 // fallen once (costing a life), then let it rest on the floor. It stays down.
 const FALL_Y = -0.8;
@@ -238,7 +247,10 @@ export class DeskGame {
   private critterAntennae: THREE.Group | null = null;
   private critterEyes: THREE.Mesh[] = [];
   private blinkT = 3;
-  private hintDelay = 35;
+  // Countdown audio state: the last whole second we ticked on, and whether the music is
+  // currently ducked. Both reset per attempt in start().
+  private lastTick = 0;
+  private urgent = false;
   // TWO clocks, and they must stay separate.
   //
   // `elapsed` is the TOTAL across every attempt — it's what gets ranked and what the
@@ -1023,9 +1035,26 @@ export class DeskGame {
       pen.rotation.x = (i % 2 ? 1 : -1) * 0.07;
       g.add(pen);
     });
+    // TWO colliders: the cup AND the bundle of pencils standing out of it.
+    //
+    // The cup used to be the whole hitbox, so the pencils — 1.2 units of geometry
+    // sticking straight up out of it — were decoration that everything phased through.
+    // A book swept across the desk went clean through the fan of pencils, which looks
+    // broken in a game whose entire pitch is that the clutter is real.
+    //
+    // The bundle collider tops out at y≈1.5, well above MAX_CARRY_Y (DESK_TOP + 1.05), so
+    // `supportHeight()` still ignores it: props collide with the pencils but nobody starts
+    // stacking books on the pencil tips.
+    //
+    // hx/hy/hz stay the CUP's footprint — they're the body-centring bookkeeping (see
+    // register()), and the pencils are an overhang, not a footprint. Same rule as the
+    // monitor's screen housing.
     g.userData.phys = {
       hx: 0.36, hy: 0.42, hz: 0.36, mass: 1.2,
-      cols: [{ t: 'cyl', rt: 0.34, rb: 0.3, h: 0.82, y: 0.41, seg: 14 }],
+      cols: [
+        { t: 'cyl', rt: 0.34, rb: 0.3, h: 0.82, y: 0.41, seg: 14 },
+        { t: 'cyl', rt: 0.2, rb: 0.16, h: 0.9, y: 1.05, seg: 10 },
+      ],
     };
     return g;
   }
@@ -1497,17 +1526,58 @@ export class DeskGame {
     return g;
   }
 
+  // The tissue box used to be a cream cube with a dark stripe on top and a WHITE CUBE
+  // sitting on it, which is not what a tissue looks like from any angle. Same footprint
+  // (the physics and the layout depend on it), better object:
+  //   - a printed band around the carton, so it reads as packaging and not a block,
+  //   - a recessed oval mouth built from four rim pieces, so the opening has depth,
+  //   - a crumpled tissue: thin, soft-edged sheets pitched at different angles, which is
+  //     what actually sells it — a tissue is folds and shadow, never a solid.
   private buildTissue(): THREE.Group {
     const g = new THREE.Group();
-    const box = this.rbox(1.4, 0.7, 0.95, this.matte(PAL.tissueBox), 0.08);
-    box.position.y = 0.35;
+    const carton = this.matte(PAL.tissueBox);
+    const box = this.rbox(1.4, 0.66, 0.95, carton, 0.07);
+    box.position.y = 0.33;
     g.add(box);
-    const slit = this.rbox(0.7, 0.06, 0.24, this.matte(0x35383e), 0.02);
-    slit.position.y = 0.7;
-    g.add(slit);
-    const tissue = this.rbox(0.44, 0.28, 0.16, this.matte(0xffffff), 0.06);
-    tissue.position.y = 0.82;
-    g.add(tissue);
+
+    // Printed band low on the carton.
+    const band = this.rbox(1.42, 0.16, 0.97, this.matte(0x6f9c96), 0.03);
+    band.position.y = 0.2;
+    g.add(band);
+
+    // The mouth: a dark recess, framed by four rim pieces so it has a lip to catch the
+    // lamplight instead of reading as a painted-on stripe.
+    const hole = this.rbox(0.78, 0.05, 0.3, this.matte(0x2b2e33), 0.02);
+    hole.position.y = 0.64;
+    g.add(hole);
+    const rims: [number, number, number, number][] = [
+      // w, d, x, z
+      [1.4, 0.3, 0, 0.32],
+      [1.4, 0.3, 0, -0.32],
+      [0.28, 0.34, 0.56, 0],
+      [0.28, 0.34, -0.56, 0],
+    ];
+    for (const [w, d, x, z] of rims) {
+      const rim = this.rbox(w, 0.08, d, carton, 0.03);
+      rim.position.set(x, 0.66, z);
+      g.add(rim);
+    }
+
+    // The tissue itself — three soft sheets pitched against each other.
+    const white = this.matte(0xf2f0ec);
+    const folds: [number, number, number, number, number, number][] = [
+      // w, h, d, y, rotZ, rotX
+      [0.5, 0.03, 0.26, 0.76, 0.22, 0.1],
+      [0.42, 0.03, 0.3, 0.85, -0.34, -0.16],
+      [0.3, 0.03, 0.22, 0.93, 0.5, 0.25],
+    ];
+    for (const [w, h, d, y, rz, rx] of folds) {
+      const sheet = this.rbox(w, h, d, white, 0.015);
+      sheet.position.set((Math.random() - 0.5) * 0.06, y, (Math.random() - 0.5) * 0.05);
+      sheet.rotation.set(rx, Math.random() * 0.6, rz);
+      g.add(sheet);
+    }
+
     g.userData.phys = { hx: 0.7, hy: 0.42, hz: 0.48, mass: 1 };
     return g;
   }
@@ -1908,7 +1978,10 @@ export class DeskGame {
   // day is ranked on TIME, a carried clock means a wreck ruins your rank — while your
   // streak and your Dex, which are the reasons you came back at all, are never at risk
   // from a physics accident you didn't intend. Punish the leaderboard, not the player.
-  start(species: Species, carryClock = false): void {
+  // `clue` is passed in rather than derived from the species: the day's clues are picked
+  // per day AND deduped across the trio (two same-region species used to print the same
+  // sentence), so the species alone no longer determines the line. See shared/daily.ts.
+  start(species: Species, clue: string, carryClock = false): void {
     this.species = species;
     this.state = 'searching';
     if (!carryClock) {
@@ -1921,12 +1994,16 @@ export class DeskGame {
     this.lives = START_LIVES;
     this.tweens = [];
     this.grabbed = null;
+    this.lastTick = 0;
+    this.urgent = false;
+    sfx.setUrgent(false);
+    sfx.huntStart();
     this.onMoves(this.moves);
     this.onLives(this.lives, START_LIVES);
     this.onStatus('');
     this.clearHint();
-    this.drawScreen(clueFor(species));
-    this.drawSticky(clueFor(species));
+    this.drawScreen(clue);
+    this.drawSticky(clue);
 
     // Reset every prop to its home resting pose + orientation (from the stored
     // homeRotY, NOT the tumbled group.rotation).
@@ -1964,7 +2041,6 @@ export class DeskGame {
 
     const diff = DIFF[species.rarity];
     this.critterBaseScale = diff.scale;
-    this.hintDelay = diff.hint;
     this.limit = diff.limit;
 
     // Pick the spot BEFORE building the critter — its camouflage tint depends on
@@ -2365,7 +2441,14 @@ export class DeskGame {
     this.grabbed = null;
     this.clearHint();
     this.foundT = 0;
-    sfx.fail();
+    // Stop ducking — the hunt is over, there is nothing left to tick.
+    this.urgent = false;
+    sfx.setUrgent(false);
+    // The two defeats sound different because they ARE different: the lose screen names
+    // which mistake you made, and the audio shouldn't blur what the copy separates.
+    if (reason === 'timeout') sfx.timeout();
+    else sfx.fail();
+    sfx.reveal();
     this.onStatus(reason === 'timeout' ? "Time's up — there it is…" : 'There it is…');
 
     this.critter.getWorldPosition(this.worldPos);
@@ -2490,10 +2573,6 @@ export class DeskGame {
     }
   }
 
-  private maybeHint(): void {
-    if (this.hintMark || this.elapsed < this.hintDelay) return;
-    this.markCritter();
-  }
 
   // ---- loop --------------------------------------------------------------
 
@@ -2642,13 +2721,24 @@ export class DeskGame {
       const left = Math.max(0, this.limit - this.attempt);
       this.onTick(left * 1000);
 
+      // Duck the music, then tick once a second over the last ten. With the hint pin gone
+      // this IS the anti-frustration channel: it tells you you're running out without
+      // telling you where to look, which is the trade the pin got wrong.
+      const urgent = left <= URGENT_FROM;
+      if (urgent !== this.urgent) {
+        this.urgent = urgent;
+        sfx.setUrgent(urgent);
+      }
+      const whole = Math.ceil(left);
+      if (whole <= TICK_FROM && whole > 0 && whole !== this.lastTick) {
+        this.lastTick = whole;
+        sfx.tick(whole);
+      }
+
       if (this.attempt >= this.limit) {
         this.revealDefeat('timeout');
         return;
       }
-
-      this.maybeHint();
-      if (this.hintMark) this.hintMark.position.y += Math.sin(this.elapsed * 4) * dt * 0.6;
 
       // Idle life: breathing squash, antenna sway, the occasional blink.
       // Amplitudes are tiny so nothing telegraphs through cover.
