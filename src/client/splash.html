@@ -80,7 +80,10 @@
       </ul>
     </div>
 
-    <div>
+    <!-- This wrapper MUST centre its own children. It sizes itself to the widest one (the
+         footer line), and the button is display:flex — so without this it sat flush against
+         the wrapper's left edge, visibly off-centre from the title above it. -->
+    <div class="cta">
       <button class="start-button" id="start-button">Search the desk</button>
       <p class="foot">A new desk every day. Knock something off and it costs you.</p>
     </div>

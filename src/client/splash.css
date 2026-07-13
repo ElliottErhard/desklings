@@ -105,6 +105,12 @@
   box-shadow: 0 0 8px var(--pip);
 }
 
+.cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 .start-button {
   background-color: #ffcf6b;
   color: #241f2e;
