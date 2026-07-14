@@ -1,4 +1,4 @@
-import { msUntilNextDay, RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
+import { dayKey, msUntilNextDay, RARITY_HEX, speciesById, Species, SPECIES, TIERS } from './critters';
 import { DailyState, Target } from '../shared/api';
 import { sfx } from './audio';
 import type { LoseReason } from './scene';
@@ -39,6 +39,36 @@ function el<T extends HTMLElement>(id: string): T {
 
 function hex(color: number): string {
   return `#${color.toString(16).padStart(6, '0')}`;
+}
+
+// Copy that tells the truth. `navigator.clipboard` is not a given inside Reddit's webview
+// (missing, or the permission is denied), and the old handler caught the rejection and
+// printed "Copied!" anyway — the share feature reporting success while doing nothing.
+// Fall back to the old textarea trick before admitting defeat.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* try the fallback */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export type JournalView = {
@@ -418,7 +448,9 @@ export function createUI(): UI {
             ? `<div class="best">Personal best: ${movesLabel(view.best.moves)} · ${fmt(view.best.ms)}</div>`
             : '';
       const beatLine = !view.practice && ranked ? ` Faster than ${view.beatPct}% of the hunters who caught it.` : '';
-      const shareText = `Desklings 🐛 — caught today's ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.${beatLine}`;
+      // Dated, Wordle-style, so results posted in the comments are comparable — two
+      // people quoting different days aren't racing each other.
+      const shareText = `Desklings ${dayKey()} 🐛 — caught the ${sp.rarity} ${sp.name} in ${fmt(view.ms)} (${movesLabel(view.moves)}) — ${rating}. ${view.streak}-day streak.${beatLine}`;
       const footer = view.practice
         ? `<button id="again-btn">Back to the desk</button>`
         : `<button id="share-btn">Copy result</button>
@@ -448,8 +480,18 @@ export function createUI(): UI {
       const shareBtn = document.getElementById('share-btn') as HTMLButtonElement | null;
       if (shareBtn) {
         shareBtn.onclick = () => {
-          void navigator.clipboard?.writeText(shareText).catch(() => undefined);
-          shareBtn.textContent = 'Copied!';
+          void copyText(shareText).then((ok) => {
+            shareBtn.textContent = ok ? 'Copied!' : 'Copy failed';
+            if (!ok && !document.getElementById('share-raw')) {
+              // Can't reach the clipboard at all: put the text on screen where a long-press
+              // can still grab it. Worse than copying, better than a button that lies.
+              const raw = document.createElement('div');
+              raw.id = 'share-raw';
+              raw.className = 'share-raw';
+              raw.textContent = shareText;
+              shareBtn.insertAdjacentElement('afterend', raw);
+            }
+          });
         };
       }
     },

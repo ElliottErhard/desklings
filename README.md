@@ -2,6 +2,8 @@
 
 **Something is hiding on your desk. Find it.**
 
+![Tonight's hunt — three clue cards over a lamp-lit 3D desk](docs/media/intro.jpeg)
+
 A daily hidden-object hunt for Reddit, built on
 [Devvit](https://developers.reddit.com/). Every day, three desklings — one
 Common, one Rare, one Legendary — burrow into a cluttered 3D workstation. You get
@@ -18,6 +20,8 @@ click it, catch it.
 Knock something off the desk and it costs you a heart — three hearts, and the
 clock never stops. The desk lamp is a real switch, and turning it off is a real
 tactic: in the dark, a deskling's eyes give it away.
+
+![Mid-hunt: the desk half dug through, pen cup spilled, clue pinned above](docs/media/hunt.jpeg)
 
 ## The daily
 

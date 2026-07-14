@@ -38,7 +38,17 @@ async function main(): Promise<void> {
   if (!container) throw new Error('Missing #game-container');
 
   const ui = createUI();
-  const game = new DeskGame(container);
+  // If the device can't give us a WebGL context, say so. Without this the boot screen
+  // sits on "Waking the desk…" forever — a dead-looking app instead of an honest one.
+  let game: DeskGame;
+  try {
+    game = new DeskGame(container);
+  } catch (err) {
+    const line = document.querySelector('#boot .boot-line');
+    if (line) line.textContent = "This device couldn't start the 3D desk. A browser update usually fixes it.";
+    document.querySelector('#boot .boot-bar')?.classList.add('hidden');
+    throw err;
+  }
   const state: DailyState = await fetchState();
   let practice = false;
   let current: Species = speciesById(state.targets[0]!.speciesId);

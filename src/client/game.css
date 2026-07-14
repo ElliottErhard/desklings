@@ -915,6 +915,20 @@ button.ghost:hover {
   color: #7fd0a0;
 }
 
+/* Last resort when the webview refuses the clipboard outright: the share text, on screen,
+ * long-pressable. It only ever appears after "Copy failed" — see copyText in ui.ts. */
+.share-raw {
+  max-width: 380px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(14, 11, 9, 0.6);
+  color: #d8cdb4;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
 .streak-big {
   color: #ffcf6b;
   font-size: 1.1rem;
