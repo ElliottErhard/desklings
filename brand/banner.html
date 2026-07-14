@@ -18,11 +18,17 @@
          pairs of eyes in the clutter that you only notice on the second look. */
       html, body { margin: 0; padding: 0; background: #0e0b14; }
       body { width: 1920px; height: 384px; overflow: hidden; }
+      body.mobile { width: 1080px; height: 360px; }
       svg { display: block; }
     </style>
   </head>
   <body>
-    <svg width="1920" height="384" viewBox="0 0 1920 384" xmlns="http://www.w3.org/2000/svg">
+    <!-- ONE source, two crops. Reddit wants a desktop banner (5:1) and a mobile banner
+         (3:1) because the wide strip would crop to almost nothing on a phone. The mobile
+         cut keeps the middle — the monitor, the deskling peeking round it, and the lamp —
+         which is exactly the part of the composition that carries the idea.
+         Open with ?mobile to render the mobile crop. -->
+    <svg id="art" width="1920" height="384" viewBox="0 0 1920 384" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#241d31" />
@@ -125,20 +131,24 @@
         <circle cx="318" cy="207" r="3.4" fill="#1b1524" />
         <circle cx="336" cy="207" r="3.4" fill="#1b1524" />
 
-        <!-- peeking round the monitor's right edge, into the lamp light -->
-        <path d="M930 272 q0 -44 30 -44 q30 0 30 44 z" fill="#4a3a5e" />
-        <g stroke="#2a2036" stroke-width="4" stroke-linecap="round" fill="none">
-          <path d="M948 236 q-6 -20 -14 -28" />
-          <path d="M972 236 q6 -20 14 -28" />
+        <!-- Peeking round the monitor's right edge, into the lamp light.
+             It STANDS ON THE DESK: its base must land on y=290 (the desk surface), not
+             float above it. Every prop here is bottomed out at 290 for the same reason. -->
+        <g transform="translate(0,18)">
+          <path d="M930 272 q0 -44 30 -44 q30 0 30 44 z" fill="#4a3a5e" />
+          <g stroke="#2a2036" stroke-width="4" stroke-linecap="round" fill="none">
+            <path d="M948 236 q-6 -20 -14 -28" />
+            <path d="M972 236 q6 -20 14 -28" />
+          </g>
+          <circle cx="934" cy="206" r="5" fill="#ffd98a" />
+          <circle cx="986" cy="206" r="5" fill="#ffd98a" />
+          <circle cx="950" cy="252" r="9.5" fill="#f6efdd" />
+          <circle cx="971" cy="252" r="9.5" fill="#f6efdd" />
+          <circle cx="951.5" cy="254" r="4.6" fill="#1b1524" />
+          <circle cx="972.5" cy="254" r="4.6" fill="#1b1524" />
+          <circle cx="948" cy="250" r="1.7" fill="#fff" />
+          <circle cx="969" cy="250" r="1.7" fill="#fff" />
         </g>
-        <circle cx="934" cy="206" r="5" fill="#ffd98a" />
-        <circle cx="986" cy="206" r="5" fill="#ffd98a" />
-        <circle cx="950" cy="252" r="9.5" fill="#f6efdd" />
-        <circle cx="971" cy="252" r="9.5" fill="#f6efdd" />
-        <circle cx="951.5" cy="254" r="4.6" fill="#1b1524" />
-        <circle cx="972.5" cy="254" r="4.6" fill="#1b1524" />
-        <circle cx="948" cy="250" r="1.7" fill="#fff" />
-        <circle cx="969" cy="250" r="1.7" fill="#fff" />
 
         <!-- behind the lamp's base, mostly shadow: two eyes and nothing else -->
         <path d="M1500 290 q0 -30 22 -30 q22 0 22 30 z" fill="#2a2038" />
@@ -156,5 +166,18 @@
       <rect x="0" y="290" width="1920" height="3" fill="#a3764f" opacity="0.55" />
       <ellipse cx="1443" cy="292" rx="430" ry="7" fill="#ffcf6b" opacity="0.28" />
     </svg>
+
+    <script>
+      // The mobile crop: 1080x360 (3:1). The viewBox is 1152x384 — the same 3:1 ratio — so
+      // nothing is squashed, it is a genuine CROP of the wide art, sliding the window right
+      // to sit on the monitor, the deskling and the lamp.
+      if (location.search.includes('mobile')) {
+        const art = document.getElementById('art');
+        document.body.classList.add('mobile');
+        art.setAttribute('width', '1080');
+        art.setAttribute('height', '360');
+        art.setAttribute('viewBox', '560 0 1152 384');
+      }
+    </script>
   </body>
 </html>
