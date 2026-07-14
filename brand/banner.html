@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Desklings — subreddit banner</title>
+    <style>
+      /* Source for the subreddit banner. Screenshot at 1920x384 -> brand/subreddit-banner.png.
+         Authored like everything else — no stock art, no emoji.
+
+         Two constraints drive the composition:
+         1. Reddit overlays the subreddit ICON AND NAME over the LEFT of the banner, so the
+            left third stays quiet and dark. The lamp, and everything worth looking at, sits
+            centre-right.
+         2. It is 5:1 and gets cropped hard on narrow screens — the middle is the only part
+            guaranteed to survive, so the lamp and the readable critter live there.
+
+         The banner states the premise without a word of copy: a desk at night, and three
+         pairs of eyes in the clutter that you only notice on the second look. */
+      html, body { margin: 0; padding: 0; background: #0e0b14; }
+      body { width: 1920px; height: 384px; overflow: hidden; }
+      svg { display: block; }
+    </style>
+  </head>
+  <body>
+    <svg width="1920" height="384" viewBox="0 0 1920 384" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#241d31" />
+          <stop offset="100%" stop-color="#171320" />
+        </linearGradient>
+        <radialGradient id="lampPool" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#ffcf6b" stop-opacity="0.5" />
+          <stop offset="40%" stop-color="#ffb347" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#ffb347" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id="bulb" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#fff4d2" stop-opacity="1" />
+          <stop offset="30%" stop-color="#ffd07a" stop-opacity="0.75" />
+          <stop offset="100%" stop-color="#ffb347" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id="moon" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#8fa8d8" stop-opacity="0.32" />
+          <stop offset="100%" stop-color="#8fa8d8" stop-opacity="0" />
+        </radialGradient>
+        <!-- Kept DARK on purpose. A bright wood slab across the bottom fifth of a 5:1 strip
+             out-shouts the lamp, and the lamp is the whole look. The desk is a stage, not a
+             subject. -->
+        <linearGradient id="deskTop" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4e3623" />
+          <stop offset="100%" stop-color="#1d1410" />
+        </linearGradient>
+        <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#2b3a63" />
+          <stop offset="100%" stop-color="#1b2340" />
+        </linearGradient>
+      </defs>
+
+      <!-- the room -->
+      <rect width="1920" height="384" fill="url(#wall)" />
+      <!-- cool moonlight from the window, off to the left, exactly as in the game -->
+      <ellipse cx="150" cy="120" rx="320" ry="240" fill="url(#moon)" />
+      <!-- the lamp's warm pool: the hero light, centre-right -->
+      <ellipse cx="1320" cy="200" rx="520" ry="330" fill="url(#lampPool)" />
+
+      <g fill="#221a2e">
+        <!-- book stack, left -->
+        <rect x="250" y="252" width="190" height="16" rx="3" fill="#2f3a33" />
+        <rect x="258" y="236" width="176" height="16" rx="3" fill="#3d3040" />
+        <rect x="246" y="220" width="182" height="16" rx="3" fill="#37414f" />
+        <!-- pen cup -->
+        <rect x="480" y="222" width="46" height="68" rx="6" />
+        <g stroke="#4a4258" stroke-width="5" stroke-linecap="round">
+          <path d="M492 224 L488 190" />
+          <path d="M503 224 L505 184" />
+          <path d="M514 224 L520 194" />
+        </g>
+
+        <!-- monitor -->
+        <rect x="600" y="96" width="330" height="176" rx="10" />
+        <rect x="614" y="110" width="302" height="140" rx="5" fill="url(#screen)" />
+        <rect x="742" y="272" width="46" height="18" />
+        <rect x="700" y="286" width="130" height="10" rx="4" />
+
+        <!-- mug -->
+        <rect x="985" y="236" width="54" height="54" rx="7" fill="#5c2f2f" />
+        <path d="M1039 250 q22 4 22 16 q0 12 -22 16" fill="none" stroke="#5c2f2f" stroke-width="8" />
+
+        <!-- plant -->
+        <path d="M1090 290 l10 -46 h56 l10 46 z" fill="#4a3326" />
+        <g fill="#2f4a37">
+          <ellipse cx="1104" cy="228" rx="12" ry="26" transform="rotate(-24 1104 228)" />
+          <ellipse cx="1128" cy="214" rx="12" ry="30" />
+          <ellipse cx="1152" cy="230" rx="12" ry="26" transform="rotate(24 1152 230)" />
+        </g>
+
+        <!-- speaker -->
+        <rect x="1210" y="196" width="60" height="94" rx="6" />
+        <circle cx="1240" cy="222" r="13" fill="#171320" />
+        <circle cx="1240" cy="260" r="9" fill="#171320" />
+
+        <!-- the lamp: post, shade, and the bulb everything is lit by -->
+        <rect x="1400" y="270" width="86" height="20" rx="6" />
+        <rect x="1436" y="150" width="12" height="126" />
+        <path d="M1382 152 h122 l-30 -56 h-62 z" fill="#2b2036" />
+      </g>
+      <circle cx="1443" cy="168" r="66" fill="url(#bulb)" />
+      <circle cx="1443" cy="156" r="11" fill="#fff6dd" />
+
+      <g fill="#221a2e">
+        <!-- bottle -->
+        <rect x="1610" y="196" width="44" height="94" rx="10" fill="#26505a" />
+        <rect x="1624" y="176" width="16" height="24" rx="4" fill="#1d3d45" />
+        <!-- clock -->
+        <circle cx="1760" cy="252" r="38" />
+        <circle cx="1760" cy="252" r="27" fill="#2e2438" />
+      </g>
+
+      <!-- THE DESKLINGS. Three, like the daily trio. Each is tucked behind something and
+           only its eyes really read — that is the game in one image. -->
+      <g>
+        <!-- behind the book stack -->
+        <path d="M300 220 q0 -34 26 -34 q26 0 26 34 z" fill="#3a2d4b" />
+        <circle cx="317" cy="206" r="7" fill="#f6efdd" />
+        <circle cx="335" cy="206" r="7" fill="#f6efdd" />
+        <circle cx="318" cy="207" r="3.4" fill="#1b1524" />
+        <circle cx="336" cy="207" r="3.4" fill="#1b1524" />
+
+        <!-- peeking round the monitor's right edge, into the lamp light -->
+        <path d="M930 272 q0 -44 30 -44 q30 0 30 44 z" fill="#4a3a5e" />
+        <g stroke="#2a2036" stroke-width="4" stroke-linecap="round" fill="none">
+          <path d="M948 236 q-6 -20 -14 -28" />
+          <path d="M972 236 q6 -20 14 -28" />
+        </g>
+        <circle cx="934" cy="206" r="5" fill="#ffd98a" />
+        <circle cx="986" cy="206" r="5" fill="#ffd98a" />
+        <circle cx="950" cy="252" r="9.5" fill="#f6efdd" />
+        <circle cx="971" cy="252" r="9.5" fill="#f6efdd" />
+        <circle cx="951.5" cy="254" r="4.6" fill="#1b1524" />
+        <circle cx="972.5" cy="254" r="4.6" fill="#1b1524" />
+        <circle cx="948" cy="250" r="1.7" fill="#fff" />
+        <circle cx="969" cy="250" r="1.7" fill="#fff" />
+
+        <!-- behind the lamp's base, mostly shadow: two eyes and nothing else -->
+        <path d="M1500 290 q0 -30 22 -30 q22 0 22 30 z" fill="#2a2038" />
+        <circle cx="1513" cy="276" r="6" fill="#efe6cf" />
+        <circle cx="1531" cy="276" r="6" fill="#efe6cf" />
+        <circle cx="1514" cy="277" r="2.9" fill="#1b1524" />
+        <circle cx="1532" cy="277" r="2.9" fill="#1b1524" />
+      </g>
+
+      <!-- the desk itself, drawn LAST so it cuts across the props and the critters, which is
+           what makes them read as standing ON it and hiding BEHIND it -->
+      <rect x="0" y="290" width="1920" height="94" fill="url(#deskTop)" />
+      <!-- The lit front edge. It is brightest under the lamp and fades away from it, which is
+           what sells one light source in a dark room. -->
+      <rect x="0" y="290" width="1920" height="3" fill="#a3764f" opacity="0.55" />
+      <ellipse cx="1443" cy="292" rx="430" ry="7" fill="#ffcf6b" opacity="0.28" />
+    </svg>
+  </body>
+</html>
