@@ -68,11 +68,23 @@
       <!-- the lamp's warm pool: the hero light, centre-right -->
       <ellipse cx="1320" cy="200" rx="520" ry="330" fill="url(#lampPool)" />
 
+      <!-- This deskling hides BEHIND the book stack, so it is drawn BEFORE it — the books
+           occlude its body and only the head clears the top. Perched on top of the stack it
+           read as floating, which is both wrong and the opposite of the point: they hide. -->
+      <g>
+        <path d="M300 290 q0 -90 26 -90 q26 0 26 90 z" fill="#3a2d4b" />
+        <circle cx="315" cy="228" r="7" fill="#f6efdd" />
+        <circle cx="337" cy="228" r="7" fill="#f6efdd" />
+        <circle cx="316" cy="229" r="3.4" fill="#1b1524" />
+        <circle cx="338" cy="229" r="3.4" fill="#1b1524" />
+      </g>
+
       <g fill="#221a2e">
-        <!-- book stack, left -->
-        <rect x="250" y="252" width="190" height="16" rx="3" fill="#2f3a33" />
-        <rect x="258" y="236" width="176" height="16" rx="3" fill="#3d3040" />
-        <rect x="246" y="220" width="182" height="16" rx="3" fill="#37414f" />
+        <!-- Book stack, left. It RESTS ON THE DESK: the bottom book's lower edge must land on
+             y=290. It used to stop at 268 and the whole stack hung in the air. -->
+        <rect x="250" y="274" width="190" height="16" rx="3" fill="#2f3a33" />
+        <rect x="258" y="258" width="176" height="16" rx="3" fill="#3d3040" />
+        <rect x="246" y="242" width="182" height="16" rx="3" fill="#37414f" />
         <!-- pen cup -->
         <rect x="480" y="222" width="46" height="68" rx="6" />
         <g stroke="#4a4258" stroke-width="5" stroke-linecap="round">
@@ -124,13 +136,6 @@
       <!-- THE DESKLINGS. Three, like the daily trio. Each is tucked behind something and
            only its eyes really read — that is the game in one image. -->
       <g>
-        <!-- behind the book stack -->
-        <path d="M300 220 q0 -34 26 -34 q26 0 26 34 z" fill="#3a2d4b" />
-        <circle cx="317" cy="206" r="7" fill="#f6efdd" />
-        <circle cx="335" cy="206" r="7" fill="#f6efdd" />
-        <circle cx="318" cy="207" r="3.4" fill="#1b1524" />
-        <circle cx="336" cy="207" r="3.4" fill="#1b1524" />
-
         <!-- Peeking round the monitor's right edge, into the lamp light.
              It STANDS ON THE DESK: its base must land on y=290 (the desk surface), not
              float above it. Every prop here is bottomed out at 290 for the same reason. -->
