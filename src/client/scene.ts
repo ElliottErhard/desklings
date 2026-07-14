@@ -1429,12 +1429,24 @@ export class DeskGame {
     pages.position.set(0.04, 0.09, 0);
     pages.castShadow = false;
     g.add(pages);
-    const wire = this.metal(0xb9c2cc);
+    // The 7 spiral rings never move relative to each other, so they are ONE merged mesh,
+    // not seven — draw-call submission is CPU work and the frame is draw-call bound (see
+    // buildRubik). Each ring's placement is baked into its vertices.
+    const ringGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 7; i++) {
-      const ring = this.mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 10), wire, false);
-      ring.rotation.y = Math.PI / 2;
-      ring.position.set(-0.72, 0.09, -0.75 + i * 0.25);
-      g.add(ring);
+      const geo = new THREE.TorusGeometry(0.075, 0.02, 6, 10);
+      geo.applyMatrix4(new THREE.Matrix4().compose(
+        new THREE.Vector3(-0.72, 0.09, -0.75 + i * 0.25),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI / 2, 0)),
+        new THREE.Vector3(1, 1, 1)
+      ));
+      ringGeos.push(geo);
+    }
+    const rings = mergeGeometries(ringGeos);
+    if (rings) {
+      for (const geo of ringGeos) geo.dispose();
+      const wire = this.mesh(rings, this.metal(0xb9c2cc), false);
+      g.add(wire);
     }
     g.userData.phys = { hx: 0.75, hy: 0.09, hz: 0.95, mass: 1.2 };
     return g;
@@ -1728,23 +1740,36 @@ export class DeskGame {
     g.add(soil);
     // Foliage lives in its own sub-group (not the physics-synced root) so it can
     // sway on its own when brushed. Leaves: flattened, drooping ellipsoids.
+    //
+    // The leaves never move relative to EACH OTHER (the sway rotates the whole sub-group),
+    // so they are merged into one mesh per colour — two draw calls instead of ten. Each
+    // leaf's placement is baked into its vertices, same trick as the Rubik's stickers.
     const foliage = new THREE.Group();
     foliage.position.y = 0.66;
+    const lightLeaves: THREE.BufferGeometry[] = [];
+    const darkLeaves: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.3;
       const len = 0.55 + (i % 3) * 0.16;
-      const leaf = this.mesh(new THREE.SphereGeometry(0.16, 10, 8), i % 2 ? this.matte(PAL.plant) : this.matte(PAL.plantDark));
-      leaf.scale.set(0.55, 0.28, len / 0.16);
       const lean = 0.55 + (i % 3) * 0.25;
-      leaf.position.set(Math.cos(a) * (0.3 + len * 0.55), 0.32 + (1 - lean) * 0.3, Math.sin(a) * (0.3 + len * 0.55));
-      leaf.rotation.y = -a + Math.PI / 2;
-      leaf.rotation.x = lean * 0.55;
-      foliage.add(leaf);
+      const geo = new THREE.SphereGeometry(0.16, 10, 8);
+      geo.applyMatrix4(new THREE.Matrix4().compose(
+        new THREE.Vector3(Math.cos(a) * (0.3 + len * 0.55), 0.32 + (1 - lean) * 0.3, Math.sin(a) * (0.3 + len * 0.55)),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(lean * 0.55, -a + Math.PI / 2, 0)),
+        new THREE.Vector3(0.55, 0.28, len / 0.16)
+      ));
+      (i % 2 ? lightLeaves : darkLeaves).push(geo);
     }
-    const bud = this.mesh(new THREE.SphereGeometry(0.14, 10, 8), this.matte(PAL.plant));
-    bud.scale.y = 1.6;
-    bud.position.y = 0.46;
-    foliage.add(bud);
+    // The bud shares the light leaves' material, so it rides in the same merged mesh.
+    const budGeo = new THREE.SphereGeometry(0.14, 10, 8);
+    budGeo.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(0, 0.46, 0), new THREE.Quaternion(), new THREE.Vector3(1, 1.6, 1)));
+    lightLeaves.push(budGeo);
+    for (const [geos, colour] of [[lightLeaves, PAL.plant], [darkLeaves, PAL.plantDark]] as const) {
+      const merged = mergeGeometries(geos);
+      if (!merged) continue;
+      for (const geo of geos) geo.dispose();
+      foliage.add(this.mesh(merged, this.matte(colour)));
+    }
     g.add(foliage);
     this.plantFoliage = foliage;
     g.userData.phys = {

@@ -15,19 +15,21 @@ telegraph, no shimmer — and it takes on the colour of whatever it's hiding beh
 The only way to find it is to pick things up and put them somewhere else. Spot it,
 click it, catch it.
 
-Knock something off the desk and it costs you a heart. Five hearts. The desk lamp
-is a real switch, and turning it off is a real tactic — in the dark, a deskling's
-eyes give it away.
+Knock something off the desk and it costs you a heart — three hearts, and the
+clock never stops. The desk lamp is a real switch, and turning it off is a real
+tactic: in the dark, a deskling's eyes give it away.
 
 ## The daily
 
 - **Three critters a day**, shared by everyone, seeded from the date. Rarer ones
-  are smaller and hide better.
+  are smaller, blend in harder, and get less clock — the Legendary is a 60-second,
+  one-shot hunt. Miss it and it's gone until the reset.
 - **Spoiler-proof:** the critter and its clue are the same for everyone, but the
   exact hiding spot is rolled per-player — so you can't be told the answer in the
   comments.
-- **Streak** on the Common catch, a **Dex** of all nine species, and a **daily
-  ranking on time** — how many of today's hunters you beat.
+- **Streak** on your first catch of the day, an **index** of all fifteen species,
+  and a **per-species daily ranking on time** — how many of today's successful
+  hunters you beat.
 - Caught all three? Practice mode reshuffles the desk as many times as you like.
 
 ## Built with

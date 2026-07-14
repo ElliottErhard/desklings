@@ -740,10 +740,18 @@ button.ghost:hover {
   pointer-events: none;
 }
 
+/* The stats and hearts float over the 3D scene, and the scene does not promise them a
+ * dark backdrop — in portrait the bright "HAVE YOU SEEN IT?" poster lands exactly under
+ * the timer, and a text-shadow alone can't carry yellow-on-parchment. The quiet dark pill
+ * keeps them readable over ANY backdrop. (No backdrop-filter: blur costs real frame time
+ * in a mobile webview; rgba is enough.) */
 #stats {
   position: absolute;
   top: 16px;
   right: 18px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(14, 11, 9, 0.55);
   font-size: 1.05rem;
   color: #ffcf6b;
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
@@ -753,18 +761,21 @@ button.ghost:hover {
   position: absolute;
   top: 14px;
   left: 18px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(14, 11, 9, 0.55);
   font-size: 1.4rem;
   letter-spacing: 2px;
 }
 
-/* The clue, in the HUD — AT EVERY WIDTH.
+/* The clue, in the HUD — AT EVERY WIDTH, and the ONLY copy (the monitor's sticky note is
+ * gone entirely).
  *
- * This was diegetic-only (the monitor's sticky note) to avoid printing the same sentence
- * twice. That rule was written before the game was played inside a Reddit embed. The note is
- * a TEXTURE on a 3D monitor, so how readable it is depends on how many pixels the monitor
- * happens to occupy — it is a smudge on a phone and marginal in a small desktop iframe. An
- * unreadable clue is worse than a duplicated one, so the HUD copy is always on and the note
- * is flavour.
+ * It was diegetic-only (the sticky note) for a while, to avoid printing the same sentence
+ * twice. But the note is a TEXTURE on a 3D monitor, so how readable it is depends on how
+ * many pixels the monitor happens to occupy — a smudge on a phone, marginal in a small
+ * desktop iframe. An unreadable clue is worse than a duplicated one, so the HUD copy won
+ * and the note was deleted.
  *
  * MIND THE CASCADE. Do NOT re-split this into a `display: none` base plus a `display: block`
  * inside the mobile media query. That was the bug this replaces: the base rule sat AFTER the

@@ -71,10 +71,10 @@
       <section id="hud" class="screen hud hidden">
         <div id="stats"><span id="moves">Moves: 0</span> &middot; <span id="timer">0:00</span></div>
         <div id="lives"></div>
-        <!-- The clue, at every width. It is ALSO on the monitor's sticky note, but that is a
-             texture on a 3D screen, so how readable it is depends on how many pixels the
-             monitor happens to occupy — a smudge on a phone. See the cascade note in game.css:
-             do NOT move this element's `display` into a media query. -->
+        <!-- The clue, at every width — the ONLY copy (the monitor's sticky note is gone; a
+             texture's legibility depends on how many pixels the monitor happens to occupy,
+             which on a phone is a smudge). See the cascade note in game.css: do NOT move
+             this element's `display` into a media query. -->
         <div id="clue"></div>
         <div id="status"></div>
       </section>

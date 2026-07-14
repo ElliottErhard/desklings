@@ -79,11 +79,10 @@ export type UI = {
   // still empty.
   ready: () => void;
   showIntro: (state: DailyState, onHunt: (speciesId: string) => void, onPractice: () => void) => void;
-  // The clue is diegetic — it lives on the monitor's sticky note (scene.drawSticky), and on
-  // a desktop frame a HUD copy would just be the same sentence twice. But on a PHONE the
-  // camera sits far enough back that the note is an unreadable smudge, so the HUD carries
-  // the clue there. `#clue` is display:none above the narrow breakpoint, so exactly one
-  // copy is ever visible.
+  // The clue lives in the HUD at EVERY width, styled as a torn paper note. It used to be
+  // diegetic-only (a sticky note texture on the 3D monitor), but a texture's legibility
+  // scales with however many pixels the monitor happens to occupy — a smudge on a phone.
+  // The sticky note is gone; #clue is the only copy.
   startHud: (clue: string) => void;
   setMoves: (n: number) => void;
   setTimer: (ms: number) => void;
@@ -274,15 +273,25 @@ export function createUI(): UI {
       const settled = state.targets.filter((t) => t.done).length;
       const escaped = state.targets.filter((t) => t.failed).length;
       const allSettled = settled === state.targets.length;
-      introStreak.innerHTML = `🔥 ${state.streak}-day streak · ${state.collection.length}/${SPECIES.length} in your Dex`;
+      // "0-day streak" is a cold first thing to tell a brand-new player — name the thing
+      // they can do about it instead. The count only reads as a streak once it exists.
+      const streakLabel = state.streak > 0 ? `🔥 ${state.streak}-day streak` : '🔥 Catch one today to start a streak';
+      introStreak.innerHTML = `${streakLabel} · ${state.collection.length}/${SPECIES.length} in your Dex`;
       // The day is over when it's over, and the player deserves to know exactly when that
       // is. A live countdown, not "tomorrow" — see untilReset().
+      //
+      // And the headline counts the desklings actually LEFT: with one caught and one
+      // escaped, "three desklings are hiding today" is simply false.
+      const open = state.targets.length - settled;
       countdown(() => {
-        introSub.textContent = !allSettled
-          ? 'Three desklings are hiding today. One of each rarity.'
-          : escaped > 0
-            ? `Today's desk is settled — ${escaped === 1 ? 'one got away' : `${escaped} got away`}. A new trio surfaces in ${untilReset()}.`
-            : `You've caught all three today. A new trio surfaces in ${untilReset()}.`;
+        introSub.textContent =
+          open === state.targets.length
+            ? 'Three desklings are hiding today. One of each rarity.'
+            : !allSettled
+              ? `${open === 1 ? 'One deskling is' : `${numberWord(open)[0]!.toUpperCase()}${numberWord(open).slice(1)} desklings are`} still hiding today.`
+              : escaped > 0
+                ? `Today's desk is settled — ${escaped === 1 ? 'one got away' : `${numberWord(escaped)} got away`}. A new trio surfaces in ${untilReset()}.`
+                : `You've caught all three today. A new trio surfaces in ${untilReset()}.`;
       });
 
       introTargets.innerHTML = state.targets

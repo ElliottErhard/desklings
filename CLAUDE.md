@@ -179,8 +179,12 @@ Two props were burning a quarter of the entire frame:
 time, so why re-render a 2048² map 60 times a second?) and it was **tried, implemented and
 measured: 21.9 FPS frozen vs 23.0 FPS not — no gain at all**, plus a real risk of a shadow left
 behind where a prop used to be. It was reverted. The shadow pass is not where the frame goes.
-**If you need more, cut draw calls** — merge the remaining multi-mesh static props (tissue 12,
-plant 12, notebook 9) rather than reaching for a clever render trick.
+**If you need more, cut draw calls** rather than reaching for a clever render trick. The
+follow-ups landed 2026-07-14: tissue was rebuilt at 4 meshes, the plant's leaves are merged
+into one mesh per colour INSIDE the sway sub-group (the sway rotates the group, so a merge is
+safe — 12 → 4 meshes), and the notebook's 7 spiral rings are one merged mesh (9 → 3). Scene
+total 168 → 149 meshes. Remaining multi-mesh props (rubik 7, duck 6, monitor 5) are either
+already merged per-colour or have moving/textured parts.
 
 **Measure in a single tab.** An early version of this investigation "proved" the shadow freeze
 was worth +34%; it was measuring a browser with a second copy of the game and a live Devvit
